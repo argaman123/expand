@@ -24,17 +24,15 @@
   --ex-rgb-wash: 92 146 250;
   --ex-rgb-wash-out: 104 128 240;
   --ex-rgb-reach: 58 168 255;
-  /* The monitors' screens: one wallpaper across them, light from the top left, a little colour
-     toward the bottom right, over a dark tinted base. */
-  --ex-rgb-wall-a: 58 168 255;
-  --ex-rgb-wall-b: 138 92 246;
-  --ex-wall-base: #1d2a52;
-  /* The wallpaper's sky: an even diagonal from a deep blue to a deep violet, no grey middle. */
-  --ex-wall-sky: linear-gradient(150deg, #1e3f78 0%, #26408a 38%, #2f3a8a 68%, #38318a 100%);
+  /* The monitors' screens (pc/Wall.tsx, round 6 "Bloom"): the violet under the areas of colour. */
+  --ex-wall-base: #342b84;
+  /* The Mac's own screen (the MacBook's lid, the Mac's display on a monitor): the same picture in
+     pastel, over this. */
+  --ex-macwall-base: #c0c6ff;
   /* The Mac's screen (the MacBook's lid, the Mac's display on a monitor): a light, even wallpaper in
      the brand's blues, no white middle. */
   --ex-macwall: radial-gradient(140% 120% at 10% 10%, rgb(120 196 255 / .35), transparent 80%),
-    linear-gradient(150deg, #9ccbff, #98b8ff 50%, #aaa6ff);
+    linear-gradient(150deg, #9ccbff, #a3b2ff 50%, #b99dff);
   /* What is on (the tiles, the switches): the screens' own blue, brighter (the app's main colour;
      violet is only a tint here and there), and the icon or thumb on it (4.5:1
      or more; brand.ts BRAND_ON, tested). */

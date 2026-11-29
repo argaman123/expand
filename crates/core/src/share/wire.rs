@@ -49,6 +49,9 @@ pub enum ToMac {
     /// The PC's smoothed round trip to the Mac, in ms (shown on the Mac): the first measurement,
     /// then only when `latency_due` says so. Never measured while nothing is in use.
     Latency { ms: u32 },
+    /// Files dragged onto the display window (`crate::drag`). Not the clipboard: a drag never
+    /// waits on the clipboard switch, nor lands on either clipboard.
+    Drag(crate::drag::DragMsg),
 }
 
 /// The round trip is reported (to the PC's own status and to the Mac) at most this often...
@@ -109,6 +112,10 @@ pub enum ToPc {
     Clip(crate::clipboard::ClipMsg),
     /// The Mac ended the connection; the PC stays disconnected until told otherwise.
     Disconnect,
+    /// The Mac is going to sleep and closes the connection: the PC shows it not connected, and
+    /// tries again only slowly, or at once when the Mac asks it to (it woke) or the user connects.
+    /// An older PC cannot read it and takes it for a lost connection: no `PROTOCOL` change.
+    Asleep,
 }
 
 impl Input {
@@ -192,6 +199,24 @@ mod tests {
         }
         let back: ToPc = serde_json::from_str(&serde_json::to_string(&ToPc::Disconnect).unwrap()).unwrap();
         assert_eq!(back, ToPc::Disconnect);
+    }
+
+    #[test]
+    fn the_sleep_goodbye_survives_the_trip_and_an_older_pc_cannot_read_it() {
+        let json = serde_json::to_string(&ToPc::Asleep).unwrap();
+        assert_eq!(serde_json::from_str::<ToPc>(&json).unwrap(), ToPc::Asleep);
+        // An older PC knows only the messages before it: the frame fails to read, which it takes
+        // for a lost connection (and tries again), as before this goodbye existed.
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        enum OldToPc {
+            HandBack(HandBack),
+            Pong,
+            Clip(crate::clipboard::ClipMsg),
+            Disconnect,
+        }
+        assert!(serde_json::from_str::<OldToPc>(&json).is_err());
+        assert!(serde_json::from_str::<OldToPc>(r#""Disconnect""#).is_ok());
     }
 
     /// An older PC says nothing about Ctrl as ⌘: the Mac takes it as off (no tap).

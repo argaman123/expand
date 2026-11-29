@@ -379,14 +379,14 @@ async fn known_peer_authenticates_and_exchanges_start_ready() {
         let (stream, new_peer) = server_handshake(b, Some(&known), &Code::new("0"), ME).await.unwrap();
         assert!(new_peer.is_none());
         let mut conn = Connection::new(stream);
-        assert_eq!(conn.recv().await.unwrap(), Message::Start { width: 2560, height: 1440, fps: 60 });
+        assert_eq!(conn.recv().await.unwrap(), Message::Start { width: 2560, height: 1440, fps: 60, mirror: false });
         conn.send(Message::Ready).await.unwrap();
         conn
     });
     let (stream, new_peer) = client_handshake(a, "pc", "pcid", Some(&peer(&token)), None).await.unwrap();
     assert!(new_peer.is_none());
     let mut conn = Connection::new(stream);
-    conn.send(Message::Start { width: 2560, height: 1440, fps: 60 }).await.unwrap();
+    conn.send(Message::Start { width: 2560, height: 1440, fps: 60, mirror: false }).await.unwrap();
     assert_eq!(conn.recv().await.unwrap(), Message::Ready);
     drop(server.await.unwrap());
 }

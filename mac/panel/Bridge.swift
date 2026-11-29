@@ -1,6 +1,7 @@
 // The link to the Expand app: JSON lines. A `PanelDto` arrives on stdin after start and on
-// every change, and replaces the whole model. Actions go out on stdout, one line each. EOF on
-// stdin means quit. Nothing here is ever logged: the state can hold the pairing code.
+// every change, and replaces the whole model; a `DragOrder` (Drag.swift) now and then. Actions
+// go out on stdout, one line each. EOF on stdin means quit. Nothing here is ever logged: the
+// state can hold the pairing code.
 
 import Foundation
 import Observation
@@ -81,6 +82,10 @@ enum PanelAction: Equatable {
     case allowPermission(kind: PermissionKind)
     case installMissing
     case quit
+    /// A drag of files from the PC (Drag.swift): its catch window is up, it began, it ended.
+    case dragShown(id: UInt64)
+    case dragStarted(id: UInt64)
+    case dragEnded(id: UInt64, taken: Bool)
 
     /// The PC this action is about, if any.
     var key: String? {
@@ -107,6 +112,9 @@ enum PanelAction: Equatable {
         case .allowPermission(let kind): return ["action": "allow_permission", "kind": kind.rawValue]
         case .installMissing: return ["action": "install_missing"]
         case .quit: return ["action": "quit"]
+        case .dragShown(let id): return ["action": "drag_shown", "id": id]
+        case .dragStarted(let id): return ["action": "drag_started", "id": id]
+        case .dragEnded(let id, let taken): return ["action": "drag_ended", "id": id, "taken": taken]
         }
     }
 
@@ -307,6 +315,12 @@ enum Bridge {
                 if count <= 0 { break }
                 let dropped = splitter.dropped
                 for line in splitter.feed(Data(chunk[0..<count])) {
+                    if let order = decodeDragOrder(line) {
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated { DragCatcher.shared.handle(order) }
+                        }
+                        continue
+                    }
                     guard let dto = decodeState(line) else {
                         PanelLog.write("state line ignored: \(line.count) bytes do not decode")
                         continue

@@ -22,7 +22,8 @@ pub type StateTx = tokio::sync::watch::Sender<State>;
 /// Everything the Mac runs for a session: the virtual display and the stream host.
 #[async_trait]
 pub trait HostEngines: Send {
-    async fn start(&mut self, width: u32, height: u32, fps: u32) -> Result<(), EngineError>;
+    /// With `mirror`, the MacBook's own screen mirrors the virtual display (Mirror mode).
+    async fn start(&mut self, width: u32, height: u32, fps: u32, mirror: bool) -> Result<(), EngineError>;
     /// `Ok(false)` means the viewer has not asked to pair yet.
     async fn submit_pin(&mut self, pin: &str, client_name: &str) -> Result<bool, EngineError>;
     /// Safe to call when nothing is running, and more than once.

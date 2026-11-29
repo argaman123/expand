@@ -2,14 +2,29 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { Dropdown, Link, Option, Spinner, Switch, ToggleButton } from "@fluentui/react-components";
 import { Desktop20Regular, KeyboardMouse20Regular } from "@fluentui/react-icons";
 import {
-  connectMac, displayFullScreen, displayStart, displayStop, displayWindow, isMissingCommand, saveSettings, setClipboardSharing, setCtrlAsCmd, setMacSound, setReverseScroll,
+  connectMac, displayFullScreen, displayStart, displayStop, mirrorStart, displayWindow, isMissingCommand, saveSettings, setClipboardSharing, setCtrlAsCmd, setShareSound, setReverseScroll,
   setLanguageFollow, setMouseSharing, type Settings, type Status, type WindowMode,
 } from "../api";
 import { HoverPanel } from "./HoverPanel";
 import { claimStart, releaseStart } from "./startGuard";
 import { useMonitors } from "./useMonitors";
 import { ErrorLine, failureText, type Failure } from "./ErrorLine";
-import { bitrateOptions, fpsLabel, fpsOptions, rateLabel, resKey, resLabel, resolutionOptions } from "./displayOptions";
+import { fpsLabel, fpsOptions, resKey, resLabel, resolutionOptions } from "./displayOptions";
+import { QualitySlider } from "./QualitySlider";
+
+/** Mirror: the Mac's screen on a monitor (round 6, the owner's pick A, a tile of its own): a
+ *  screen in front of another, drawn in Fluent's 20px regular style. */
+function MirrorIcon() {
+  return (
+    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" strokeLinecap="round" aria-hidden>
+      <path d="M7.5 10.5H4A1.5 1.5 0 0 1 2.5 9V5A1.5 1.5 0 0 1 4 3.5h7A1.5 1.5 0 0 1 12.5 5v3.5" />
+      <rect x="7.5" y="8.5" width="10" height="7" rx="1.5" />
+      <path d="M10.5 17.5h4" />
+    </svg>
+  );
+}
+
+type Kind = "display" | "mirror";
 
 function Row({ label, id, children }: { label: string; id?: string; children: ReactNode }) {
   return <div className="ex-row"><label htmlFor={id}>{label}</label>{children}</div>;
@@ -18,12 +33,13 @@ function Row({ label, id, children }: { label: string; id?: string; children: Re
 const CONNECT_WAIT_MS = 10_000;
 
 export function Controls({ status }: { status: Status }) {
-  const ids = { res: useId(), fps: useId(), rate: useId(), clip: useId(), lang: useId(), cmd: useId(), scroll: useId(), sound: useId() };
+  const ids = { res: useId(), fps: useId(), quality: useId(), clip: useId(), lang: useId(), cmd: useId(), scroll: useId(), sound: useId() };
   const monitors = useMonitors();
-  const [panel, setPanel] = useState<"mouse" | "display" | null>(null); // the hover panel showing: one at a time
+  const [panel, setPanel] = useState<"mouse" | "display" | "mirror" | null>(null); // the hover panel showing: one at a time
   const [error, setError] = useState<Failure | null>(null);
   const [noCtrlAsCmd, setNoCtrlAsCmd] = useState(false); // the backend has no such setting
   const [waiting, setWaiting] = useState(false); // connecting to the Mac before the display starts
+  const [asked, setAsked] = useState<Kind | null>(null); // the tile last started: it shows the wait and a failure
   const latest = useRef(status);
   latest.current = status;
   const alive = useRef(true);
@@ -67,6 +83,11 @@ export function Controls({ status }: { status: Status }) {
   const running = status.state === "connected" || status.state === "connecting";
   const starting = status.state === "connecting" || waiting;
   const failed = status.state === "failed" && !waiting;
+  // Which of the two the display is (or is becoming): a Mirror or the extended display. While
+  // the app is still connecting first, the one asked for.
+  const kind: Kind = waiting && asked ? asked : status.mirror ? "mirror" : "display";
+  const mirroring = (running || waiting) && kind === "mirror";
+  const failedKind: Kind = asked ?? (status.mirror ? "mirror" : "display");
   const currentKey = status.peers.find((p) => p.current)?.key;
 
   // Resolves true once pred() holds (checked on every status change), false after ms or on unmount.
@@ -86,9 +107,10 @@ export function Controls({ status }: { status: Status }) {
       watchers.current.add(entry);
     });
 
-  const start = async () => {
+  const start = async (want: Kind = "display") => {
     if (!claimStart()) return;
     setError(null);
+    setAsked(want);
     setWaiting(true);
     try {
       if (!isConnected()) {
@@ -98,10 +120,10 @@ export function Controls({ status }: { status: Status }) {
           return;
         }
       }
-      await displayStart();
+      await (want === "mirror" ? mirrorStart() : displayStart());
       await waitFor(() => latest.current.state !== "disconnected", 3000); // no Off flash before the status catches up
     } catch (e) {
-      fail(() => void start())(e);
+      fail(() => void start(want))(e);
     } finally {
       releaseStart();
       if (alive.current) setWaiting(false);
@@ -109,8 +131,12 @@ export function Controls({ status }: { status: Status }) {
   };
   const stop = () => attempt(displayStop);
   const toggleDisplay = () => {
-    if (running) stop();
-    else if (!starting) void start();
+    if (running && kind === "display") stop();
+    else if (!starting) void start("display");
+  };
+  const toggleMirror = () => {
+    if (running && kind === "mirror") stop();
+    else if (!starting) void start("mirror");
   };
 
   // Where the display opens, as the backend resolves it (a chosen monitor that was unplugged
@@ -122,7 +148,7 @@ export function Controls({ status }: { status: Status }) {
     const m = { ...base, ...patch };
     pendingSave.current = m;
     saveSettings({
-      width: m.width, height: m.height, fps: m.fps, bitrate_mbps: m.bitrate_mbps, window_mode: m.window_mode, monitor: m.monitor,
+      width: m.width, height: m.height, fps: m.fps, quality: m.quality, window_mode: m.window_mode, monitor: m.monitor,
       monitor_picked: patch.monitor !== undefined,
     }).catch((e) => {
       pendingSave.current = null;
@@ -156,9 +182,80 @@ export function Controls({ status }: { status: Status }) {
   const cur = { w: s.width, h: s.height };
   const resOpts = resolutionOptions(cur);
 
+  // The display's settings, in the Extended display's panel and the Mirror's (one panel shows at
+  // a time).
+  const displayRows = (
+    <div className="ex-pb">
+      <Row label="Monitor">
+        <span className="ex-monpick">
+          {picks.map((m) => (
+            <button
+              key={m.n}
+              className={`ex-mp${selMonitor === m.n ? " sel" : ""}`}
+              style={{ width: m.w, height: m.h }}
+              aria-pressed={selMonitor === m.n}
+              onClick={() => save({ monitor: m.n })}
+            >{m.n}</button>
+          ))}
+        </span>
+      </Row>
+      <Row label="Mode">
+        <span className="ex-seg">
+          {([["windowed", "Window"], ["borderless", "Full screen"]] as [WindowMode, string][]).map(([mode, text]) => (
+            <ToggleButton key={mode} size="small" appearance="subtle" checked={s.window_mode === mode} onClick={() => setMode(mode)}>{text}</ToggleButton>
+          ))}
+        </span>
+      </Row>
+      <Row label="Resolution" id={ids.res}>
+        <Dropdown
+          id={ids.res} inlinePopup size="small" className="ex-dd"
+          value={resLabel(cur)} selectedOptions={[resKey(cur)]}
+          onOptionSelect={(_, d) => {
+            const r = resOpts.find((x) => resKey(x) === d.optionValue);
+            if (r) save({ width: r.w, height: r.h });
+          }}
+        >
+          {resOpts.map((r) => <Option key={resKey(r)} value={resKey(r)} text={resLabel(r)}>{resLabel(r)}</Option>)}
+        </Dropdown>
+      </Row>
+      <Row label="Frame rate" id={ids.fps}>
+        <Dropdown
+          id={ids.fps} inlinePopup size="small" className="ex-dd"
+          value={fpsLabel(s.fps)} selectedOptions={[String(s.fps)]}
+          onOptionSelect={(_, d) => d.optionValue && save({ fps: Number(d.optionValue) })}
+        >
+          {fpsOptions(s.fps).map((v) => <Option key={v} value={String(v)} text={fpsLabel(v)}>{fpsLabel(v)}</Option>)}
+        </Dropdown>
+      </Row>
+      <Row label="Quality" id={ids.quality}>
+        <QualitySlider id={ids.quality} quality={s.quality} onPick={(quality) => save({ quality })} />
+      </Row>
+      <Row label="Share sound" id={ids.sound}>
+        <Switch
+          id={ids.sound}
+          checked={status.share_sound ?? false}
+          disabled={status.share_sound === undefined}
+          onChange={(_, d) => attempt(() => setShareSound(d.checked))}
+        />
+      </Row>
+    </div>
+  );
+  // A display tile's line under its name: starting, failed (with Retry), on, or off.
+  const stateLine = (k: Kind, on: boolean) =>
+    starting && kind === k ? (
+      <span className="ex-state"><Spinner size="extra-tiny" />Starting</span>
+    ) : failed && failedKind === k ? (
+      <span className="ex-state ex-state-fail" title={`${status.part ?? ""}: ${status.reason ?? ""}`}>
+        <span className="ex-state-txt">{status.part ?? "Display"}: {status.reason ?? "failed"}</span>
+        <Link as="button" onClick={() => void start(k)}>Retry</Link>
+      </span>
+    ) : (
+      <span className="ex-state">{on ? `${s.width} × ${s.height} · ${s.fps} fps` : k === "display" && mirroring ? "Not while mirroring" : "Off"}</span>
+    );
+
   return (
     <>
-      <div className="ex-tilewrap">
+      <div className={`ex-tilewrap${mirroring ? " ex-aside" : ""}`}>
         <HoverPanel
           label="Mouse and keyboard settings"
           current={panel === "mouse"}
@@ -166,7 +263,8 @@ export function Controls({ status }: { status: Status }) {
           trigger={
             <ToggleButton
               className="ex-tile"
-              checked={mouseOn}
+              checked={mouseOn && !mirroring}
+              disabledFocusable={mirroring}
               icon={<KeyboardMouse20Regular />}
               aria-label="Mouse and keyboard"
               onClick={() => attempt(() => setMouseSharing(!mouseOn))}
@@ -206,10 +304,11 @@ export function Controls({ status }: { status: Status }) {
           </div>
         </HoverPanel>
         <span className="ex-tl">Mouse and keyboard</span>
-        <span className="ex-state">{mouseOn ? "On" : "Off"}</span>
+        {/* While mirroring the mouse never crosses (its settings still apply, so its panel stays). */}
+        <span className="ex-state">{mirroring ? "Not while mirroring" : mouseOn ? "On" : "Off"}</span>
       </div>
 
-      <div className="ex-tilewrap">
+      <div className={`ex-tilewrap${mirroring ? " ex-aside" : ""}`}>
         <HoverPanel
           label="Extended display settings"
           current={panel === "display"}
@@ -217,93 +316,56 @@ export function Controls({ status }: { status: Status }) {
           trigger={
             <ToggleButton
               className="ex-tile"
-              checked={connected}
+              checked={connected && kind === "display"}
+              disabledFocusable={mirroring}
               aria-label="Extended display"
               onClick={toggleDisplay}
-              icon={starting ? <Spinner size="tiny" /> : <Desktop20Regular />}
+              icon={starting && kind === "display" ? <Spinner size="tiny" /> : <Desktop20Regular />}
             />
           }
         >
           <div className="ex-ph">
             <Desktop20Regular /><b>Extended display</b>
             <Switch
-              checked={connected || starting}
+              checked={(connected || starting) && kind === "display"}
+              disabled={mirroring}
               aria-label="Extended display"
-              onChange={(_, d) => { if (!d.checked) stop(); else if (!connected && !starting) void start(); }}
+              onChange={(_, d) => { if (!d.checked) stop(); else if (!running && !starting) void start("display"); }}
             />
           </div>
-          <div className="ex-pb">
-            <Row label="Monitor">
-              <span className="ex-monpick">
-                {picks.map((m) => (
-                  <button
-                    key={m.n}
-                    className={`ex-mp${selMonitor === m.n ? " sel" : ""}`}
-                    style={{ width: m.w, height: m.h }}
-                    aria-pressed={selMonitor === m.n}
-                    onClick={() => save({ monitor: m.n })}
-                  >{m.n}</button>
-                ))}
-              </span>
-            </Row>
-            <Row label="Mode">
-              <span className="ex-seg">
-                {([["windowed", "Window"], ["borderless", "Full screen"]] as [WindowMode, string][]).map(([mode, text]) => (
-                  <ToggleButton key={mode} size="small" appearance="subtle" checked={s.window_mode === mode} onClick={() => setMode(mode)}>{text}</ToggleButton>
-                ))}
-              </span>
-            </Row>
-            <Row label="Resolution" id={ids.res}>
-              <Dropdown
-                id={ids.res} inlinePopup size="small" className="ex-dd"
-                value={resLabel(cur)} selectedOptions={[resKey(cur)]}
-                onOptionSelect={(_, d) => {
-                  const r = resOpts.find((x) => resKey(x) === d.optionValue);
-                  if (r) save({ width: r.w, height: r.h });
-                }}
-              >
-                {resOpts.map((r) => <Option key={resKey(r)} value={resKey(r)} text={resLabel(r)}>{resLabel(r)}</Option>)}
-              </Dropdown>
-            </Row>
-            <Row label="Frame rate" id={ids.fps}>
-              <Dropdown
-                id={ids.fps} inlinePopup size="small" className="ex-dd"
-                value={fpsLabel(s.fps)} selectedOptions={[String(s.fps)]}
-                onOptionSelect={(_, d) => d.optionValue && save({ fps: Number(d.optionValue) })}
-              >
-                {fpsOptions(s.fps).map((v) => <Option key={v} value={String(v)} text={fpsLabel(v)}>{fpsLabel(v)}</Option>)}
-              </Dropdown>
-            </Row>
-            <Row label="Bitrate" id={ids.rate}>
-              <Dropdown
-                id={ids.rate} inlinePopup size="small" className="ex-dd"
-                value={rateLabel(s.bitrate_mbps)} selectedOptions={[String(s.bitrate_mbps)]}
-                onOptionSelect={(_, d) => d.optionValue && save({ bitrate_mbps: Number(d.optionValue) })}
-              >
-                {bitrateOptions(s.bitrate_mbps).map((v) => <Option key={v} value={String(v)} text={rateLabel(v)}>{rateLabel(v)}</Option>)}
-              </Dropdown>
-            </Row>
-            <Row label="Mac sound" id={ids.sound}>
-              <Switch
-                id={ids.sound}
-                checked={status.mac_sound ?? false}
-                disabled={status.mac_sound === undefined}
-                onChange={(_, d) => attempt(() => setMacSound(d.checked))}
-              />
-            </Row>
-          </div>
+          {displayRows}
         </HoverPanel>
         <span className="ex-tl">Extended display</span>
-        {starting ? (
-          <span className="ex-state"><Spinner size="extra-tiny" />Starting</span>
-        ) : failed ? (
-          <span className="ex-state ex-state-fail" title={`${status.part ?? ""}: ${status.reason ?? ""}`}>
-            <span className="ex-state-txt">{status.part ?? "Display"}: {status.reason ?? "failed"}</span>
-            <Link as="button" onClick={() => void start()}>Retry</Link>
-          </span>
-        ) : (
-          <span className="ex-state">{connected ? `${s.width} × ${s.height} · ${s.fps} fps` : "Off"}</span>
-        )}
+        {stateLine("display", connected && kind === "display")}
+      </div>
+
+      <div className="ex-tilewrap">
+        <HoverPanel
+          label="Mirror settings"
+          current={panel === "mirror"}
+          onOpen={() => setPanel("mirror")}
+          trigger={
+            <ToggleButton
+              className="ex-tile"
+              checked={connected && kind === "mirror"}
+              aria-label="Mirror"
+              onClick={toggleMirror}
+              icon={starting && kind === "mirror" ? <Spinner size="tiny" /> : <MirrorIcon />}
+            />
+          }
+        >
+          <div className="ex-ph">
+            <MirrorIcon /><b>Mirror</b>
+            <Switch
+              checked={(connected || starting) && kind === "mirror"}
+              aria-label="Mirror"
+              onChange={(_, d) => { if (!d.checked) { if (kind === "mirror") stop(); } else if (!starting) void start("mirror"); }}
+            />
+          </div>
+          {displayRows}
+        </HoverPanel>
+        <span className="ex-tl">Mirror</span>
+        {stateLine("mirror", connected && kind === "mirror")}
       </div>
       {error && <ErrorLine className="ex-ctl-err" failure={error} />}
     </>

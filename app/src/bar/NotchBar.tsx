@@ -11,7 +11,8 @@ import {
   barMenuOpen, barShape, displayFullScreen, displayPullDown, displayStop, displayWindow, getMonitors, saveSettings,
   type BarShape, type DisplayMode, type Monitor, type SettingsInput, type Status,
 } from "../api";
-import { bitrateOptions, fpsLabel, fpsOptions, rateLabel, resKey, resLabel, resolutionOptions } from "../pc/displayOptions";
+import { fpsLabel, fpsOptions, resKey, resLabel, resolutionOptions } from "../pc/displayOptions";
+import { QualitySlider } from "../pc/QualitySlider";
 import { PEEK_MS, barTarget } from "./peek";
 
 /** How long the bar stays after the pointer leaves (ms). */
@@ -82,7 +83,7 @@ const monitorLabel = (m: Monitor) => `${m.number} · ${m.right - m.left} × ${m.
  *  never moves or resizes; only its region (what shows and takes
  *  the pointer, bar.rs) changes: it grows before the page draws more, and shrinks after. */
 export function NotchBar({ status }: { status: Status | null }) {
-  const ids = { res: useId(), fps: useId(), rate: useId() };
+  const ids = { res: useId(), fps: useId(), quality: useId() };
   const notch = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState(false);
@@ -369,7 +370,7 @@ export function NotchBar({ status }: { status: Status | null }) {
     if (!s) return;
     pin(true);
     saveSettings({
-      width: s.width, height: s.height, fps: s.fps, bitrate_mbps: s.bitrate_mbps, window_mode: s.window_mode,
+      width: s.width, height: s.height, fps: s.fps, quality: s.quality, window_mode: s.window_mode,
       monitor: s.monitor, ...patch,
     }).catch(() => pin(false));
   };
@@ -413,17 +414,8 @@ export function NotchBar({ status }: { status: Status | null }) {
             </Dropdown>
           </div>
           <div className="ex-nrow">
-            <label htmlFor={ids.rate}>Bitrate</label>
-            <Dropdown
-              id={ids.rate} inlinePopup size="small" className="ex-ndd"
-              value={rateLabel(s.bitrate_mbps)} selectedOptions={[String(s.bitrate_mbps)]}
-              onOptionSelect={(_, d) => {
-                const v = Number(d.optionValue);
-                if (v && v !== s.bitrate_mbps) save({ bitrate_mbps: v });
-              }}
-            >
-              {bitrateOptions(s.bitrate_mbps).map((v) => <Option key={v} value={String(v)} text={rateLabel(v)}>{rateLabel(v)}</Option>)}
-            </Dropdown>
+            <label htmlFor={ids.quality}>Quality</label>
+            <QualitySlider id={ids.quality} quality={s.quality} onPick={(quality) => save({ quality })} />
           </div>
         </div>
       )}

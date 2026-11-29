@@ -232,7 +232,10 @@ export function dragView(layout: DeskLayout, box: Box): { s: number; x: number; 
 export type ScreenRect = { left: number; top: number; right: number; bottom: number };
 /** The Mac's light in the window: the window's side it comes in from, how strong (0..1) and where
  *  along that side its middle falls (0..1, from the top, or the left for "bottom"). */
-export type Heat = { side: "left" | "right" | "bottom"; strength: number; along: number };
+/** `gap`: how far (in screen pixels) the edge is beyond the window's side, 0 when it touches or
+ *  overhangs it; the light is drawn there, at the display's very end (round 6, the owner: it
+ *  seemed to start somewhere before it). */
+export type Heat = { side: "left" | "right" | "bottom"; strength: number; along: number; gap: number };
 /** Within this share of the edge monitor's height a window counts as touching an edge under it
  *  (a maximised window stops at the taskbar, a tenth of a 1440-row monitor at 300%). A side edge
  *  has no taskbar in the way: there, only a window that touches it is full (round 4: a slight move
@@ -286,5 +289,5 @@ export function heatFor(win: ScreenRect, monitors: Monitor[], placement: Placeme
   const mid = to < lo ? lo : from > hi ? hi : (Math.max(from, lo) + Math.min(to, hi)) / 2;
   const [wFrom, wTo] = vertical ? [win.top, win.bottom] : [win.left, win.right];
   const strength = (Math.exp(-HEAT_FALL * t) - Math.exp(-HEAT_FALL)) / (1 - Math.exp(-HEAT_FALL));
-  return { side, strength: clamp(strength), along: clamp((mid - wFrom) / Math.max(1, wTo - wFrom)) };
+  return { side, strength: clamp(strength), along: clamp((mid - wFrom) / Math.max(1, wTo - wFrom)), gap: across };
 }

@@ -108,6 +108,9 @@ enum SelfTest {
             (.allowPermission(kind: .accessibility), #"{"action":"allow_permission","kind":"accessibility"}"#),
             (.installMissing, #"{"action":"install_missing"}"#),
             (.quit, #"{"action":"quit"}"#),
+            (.dragShown(id: 1_764_000_000_000_001), #"{"action":"drag_shown","id":1764000000000001}"#),
+            (.dragStarted(id: 7), #"{"action":"drag_started","id":7}"#),
+            (.dragEnded(id: 7, taken: true), #"{"action":"drag_ended","id":7,"taken":true}"#),
         ]
         var bad = 0
         for (action, expected) in cases where action.line != Data((expected + "\n").utf8) {
@@ -119,6 +122,12 @@ enum SelfTest {
         let back = (try? JSONSerialization.jsonObject(with: odd)) as? [String: String]
         expect(back == ["action": "forget", "key": "a\"b/c ×"], "an odd key round-trips")
         if bad == 0 { say("OK actions: \(cases.count) encode exactly") }
+        // Drag orders decode, and a state line is never taken for one.
+        let show = decodeDragOrder(Data(#"{"drag":"show","id":1764000000000001,"names":["a.txt"],"x":10.5,"y":20}"#.utf8))
+        expect(show == DragOrder(drag: "show", id: 1_764_000_000_000_001, names: ["a.txt"], x: 10.5, y: 20), "a show order decodes")
+        let files = decodeDragOrder(Data(#"{"drag":"files","id":7,"paths":["/tmp/a"]}"#.utf8))
+        expect(files?.paths == ["/tmp/a"], "a files order decodes")
+        expect(decodeDragOrder(Data(snapshot.utf8)) == nil, "a state line is not a drag order")
     }
 
     // MARK: The model's rules

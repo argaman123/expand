@@ -37,8 +37,9 @@ struct FakeHost {
 
 #[async_trait]
 impl HostEngines for FakeHost {
-    async fn start(&mut self, width: u32, height: u32, fps: u32) -> Result<(), EngineError> {
-        self.calls.lock().unwrap().push(format!("start({width},{height},{fps})"));
+    async fn start(&mut self, width: u32, height: u32, fps: u32, mirror: bool) -> Result<(), EngineError> {
+        let mirror = if mirror { ",mirror" } else { "" };
+        self.calls.lock().unwrap().push(format!("start({width},{height},{fps}{mirror})"));
         match self.start {
             HostStart::Ok => Ok(()),
             HostStart::AlreadyRunning => Err(EngineError::AlreadyRunning("Sunshine")),
@@ -154,13 +155,18 @@ fn rig_with(
     pin_accepted: bool,
     pair_hangs: bool,
 ) -> Rig {
-    rig_full(host_start, viewer_start_fails, sunshine_paired, pin_accepted, pair_hangs, Says::Unknown)
+    rig_full(host_start, viewer_start_fails, sunshine_paired, pin_accepted, pair_hangs, Says::Unknown, false)
+}
+
+/// A display started in Mirror mode, otherwise as [`rig`]'s happy path.
+fn rig_mirror() -> Rig {
+    rig_full(HostStart::Ok, false, true, true, false, Says::Unknown, true)
 }
 
 /// The PC's records say paired; `says` is what the viewer answers when asked.
 fn rig_says(says: Says, pin_accepted: bool) -> Rig {
     // A refused PIN leaves Moonlight's pair command waiting, as the real one does.
-    rig_full(HostStart::Ok, false, true, pin_accepted, !pin_accepted, says)
+    rig_full(HostStart::Ok, false, true, pin_accepted, !pin_accepted, says, false)
 }
 
 fn rig_full(
@@ -170,6 +176,7 @@ fn rig_full(
     pin_accepted: bool,
     pair_hangs: bool,
     says: Says,
+    mirror: bool,
 ) -> Rig {
     let (a, b) = tokio::io::duplex(8192);
     let (host_calls, viewer_calls): (Calls, Calls) = Default::default();
@@ -202,6 +209,7 @@ fn rig_full(
             peer(sunshine_paired),
             &StreamSettings::default(),
             Side::Right,
+            mirror,
             &mut fake_viewer,
             &state_tx,
             token,
@@ -241,6 +249,20 @@ async fn happy_path() {
     assert_eq!(*r.state.borrow(), State::Disconnected);
     assert!(has(&r.host_calls, "stop"));
     assert!(has(&r.viewer_calls, "stop"));
+}
+
+// Mirror mode is the same session; the Mac is told to mirror its own screen onto the display.
+#[tokio::test(start_paused = true)]
+async fn a_mirror_asks_the_mac_to_mirror_and_streams_as_usual() {
+    let mut r = rig_mirror();
+    wait_for(&mut r.state, |s| *s == State::Connected).await;
+    assert!(has(&r.host_calls, "start(2560,1440,60,mirror)"));
+    assert!(has(&r.viewer_calls, "start(192.168.1.50,2560x1440)"));
+
+    r.cancel.cancel();
+    r.client.await.unwrap();
+    r.host.await.unwrap();
+    assert!(has(&r.host_calls, "stop"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -371,7 +393,7 @@ async fn pc_vanishes_host_tears_down_at_10s() {
     let (mut raw_client, b) = tokio::io::duplex(8192);
     let calls: Calls = Default::default();
     let mut fake_host = FakeHost { calls: calls.clone(), start: HostStart::Ok, die: Arc::new(Notify::new()), pin_accepted: true };
-    write_message(&mut raw_client, &Message::Start { width: 2560, height: 1440, fps: 60 }).await.unwrap();
+    write_message(&mut raw_client, &Message::Start { width: 2560, height: 1440, fps: 60, mirror: false }).await.unwrap();
 
     let started = tokio::time::Instant::now();
     let (host_state, _keep) = watch::channel(State::Disconnected);
@@ -510,7 +532,7 @@ async fn a_new_pairing_is_saved_as_soon_as_it_is_made() {
     let cfg = Config::default_new();
     let session = {
         let cancel = cancel.clone();
-        async move { expand_core::session::client::run(vec![addr], &cfg, &mut viewer, &state, cancel, &save, Some("123456")).await }
+        async move { expand_core::session::client::run(vec![addr], &cfg, &mut viewer, &state, cancel, &save, Some("123456"), false).await }
     };
     let watcher = async {
         // The Mac never gets past starting, so the session is still running here.
@@ -546,7 +568,7 @@ async fn a_start_from_a_pc_that_may_not_start_is_told_the_mac_is_in_use() {
         })
     };
     let mut pc = Connection::new(a);
-    pc.send(Message::Start { width: 1920, height: 1080, fps: 60 }).await.unwrap();
+    pc.send(Message::Start { width: 1920, height: 1080, fps: 60, mirror: false }).await.unwrap();
     assert_eq!(pc.recv().await.unwrap(), Message::Failed { part: "Mac".into(), reason: "In use".into() });
     host.await.unwrap();
     assert!(!calls.lock().unwrap().iter().any(|c| c.starts_with("start(") || c == "stop"), "{:?}", calls.lock().unwrap());

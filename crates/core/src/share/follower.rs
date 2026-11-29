@@ -60,6 +60,15 @@ impl Follower {
         self.active
     }
 
+    /// The connection ended, went silent or was replaced: lets go of everything replayed (every
+    /// key, modifier and button, and so a key's repeat), whatever state the follower was in, and
+    /// follows nothing more. The PC's key-ups may never come (2026-11-29: a letter repeated for
+    /// ever on the Mac after the link went), and the next connection starts with nothing held.
+    pub async fn connection_gone(&mut self, replay: &mut dyn Replay) {
+        self.active = false;
+        replay.release_all().await;
+    }
+
     /// Handles one message from the PC; returns the hand-back to send, if control goes back.
     pub async fn handle(&mut self, message: ToMac, desk: &mut dyn MacDesk, replay: &mut dyn Replay) -> Option<HandBack> {
         match message {
@@ -73,7 +82,7 @@ impl Follower {
                 }
                 None
             }
-            ToMac::Ping | ToMac::Clip(_) | ToMac::Bye | ToMac::Uses { .. } | ToMac::Latency { .. } => None,
+            ToMac::Ping | ToMac::Clip(_) | ToMac::Drag(_) | ToMac::Bye | ToMac::Uses { .. } | ToMac::Latency { .. } => None,
             ToMac::Language(language) => {
                 replay.set_language(&language);
                 None
@@ -287,6 +296,29 @@ mod tests {
         enter(&mut f, &mut d, &mut k).await;
         f.handle(ToMac::Input(Input::Key { key: 30, state: 1 }), &mut d, &mut k).await;
         assert_eq!(k.0, vec!["Key { key: 30, state: 1 }"]);
+    }
+
+    // 2026-11-29: the link went mid-keypress and the letter repeated on the Mac for ever.
+    #[tokio::test]
+    async fn a_connection_lost_mid_keypress_lets_go_of_everything() {
+        let (mut f, mut d, mut k) = (Follower::default(), desk((0.0, 0.0)), Keys::default());
+        enter(&mut f, &mut d, &mut k).await;
+        f.handle(ToMac::Input(Input::Key { key: 30, state: 1 }), &mut d, &mut k).await;
+        f.connection_gone(&mut k).await;
+        assert_eq!(k.0.last().unwrap(), "release all");
+        assert!(!f.is_active());
+        // Whatever comes from the old connection still is not replayed.
+        f.handle(ToMac::Input(Input::Key { key: 31, state: 1 }), &mut d, &mut k).await;
+        assert_eq!(k.0.last().unwrap(), "release all");
+    }
+
+    // Even when the follower had already handed back (or never had control): letting go is what
+    // a lost connection always does, never decided by what the follower thinks is held.
+    #[tokio::test]
+    async fn a_connection_lost_while_not_following_still_lets_go() {
+        let (mut f, mut k) = (Follower::default(), Keys::default());
+        f.connection_gone(&mut k).await;
+        assert_eq!(k.0, vec!["release all"]);
     }
 
     #[tokio::test]

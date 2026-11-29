@@ -69,6 +69,9 @@ pub enum Cut {
     Disconnect,
     /// Dropped without a word, so it reconnects.
     Drop,
+    /// Told `ToPc::Asleep` first: the Mac is going to sleep. The PC shows it not connected and
+    /// tries again slowly, or when the Mac asks it to (it woke).
+    Sleep,
 }
 
 impl Cut {
@@ -77,8 +80,27 @@ impl Cut {
         match self {
             Cut::Disconnect => Some(super::wire::ToPc::Disconnect),
             Cut::Drop => None,
+            Cut::Sleep => Some(super::wire::ToPc::Asleep),
         }
     }
+
+    /// How the cut reads in the log.
+    pub fn log_text(self) -> &'static str {
+        match self {
+            Cut::Disconnect => "told the PC to disconnect",
+            Cut::Drop => "dropped the PC's connection to restart it",
+            Cut::Sleep => "told the PC this Mac is going to sleep",
+        }
+    }
+}
+
+/// The PC to ask back once the Mac has woken fully: the one connected when it went to sleep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskBack {
+    pub pc: String,
+    pub token: String,
+    /// Where its connection came from.
+    pub at: std::net::IpAddr,
 }
 
 /// Who holds the Mac right now, and what they use it for: the serve loop's decisions without
@@ -101,11 +123,46 @@ pub struct Slot {
     problem: Option<String>,
     /// The round trip the holder last reported, in ms.
     rtt_ms: Option<u32>,
+    /// The Mac is going to sleep, asleep, or in a dark wake: nobody is let in ([`Slot::sleep`]).
+    asleep: bool,
+    /// The PC connected when the Mac went to sleep, and where from: asked back on a full wake.
+    ask_back: Option<(String, std::net::IpAddr)>,
 }
 
 impl Slot {
     pub fn new(pcs: Vec<KnownPc>) -> Slot {
-        Slot { pcs, holder: None, live: false, uses: None, from: None, problem: None, rtt_ms: None }
+        Slot { pcs, holder: None, live: false, uses: None, from: None, problem: None, rtt_ms: None, asleep: false, ask_back: None }
+    }
+
+    /// The Mac is going to sleep: the holder is let go, told why when its connection is up
+    /// (`Some(Cut::Sleep)`); one only admitted, not arrived yet, loses the slot too. Nobody is
+    /// let in until [`Slot::wake`]. The PC connected now is remembered, to be asked back; a
+    /// sleep with nobody connected (after a dark wake) keeps the one remembered before.
+    pub fn sleep(&mut self) -> Option<Cut> {
+        self.asleep = true;
+        let cut = self.live.then_some(Cut::Sleep);
+        if let (true, Some(pc), Some(at)) = (self.live, self.holder.clone(), self.from) {
+            self.ask_back = Some((pc, at));
+        }
+        self.left();
+        cut
+    }
+
+    /// Whether the Mac is asleep (or in a dark wake): every connection is turned away before
+    /// its handshake.
+    pub fn asleep(&self) -> bool {
+        self.asleep
+    }
+
+    /// The Mac woke fully: PCs are let in again. Returns the PC to ask back, if one was connected
+    /// when it went to sleep and is still paired and allowed.
+    pub fn wake(&mut self) -> Option<AskBack> {
+        if !std::mem::take(&mut self.asleep) {
+            return None;
+        }
+        let (pc, at) = self.ask_back.take()?;
+        let (_, token, allowed, _) = entry(&self.pcs, &pc)?;
+        (*allowed && !token.is_empty()).then(|| AskBack { pc: pc.clone(), token: token.clone(), at })
     }
 
     /// The PCs the Mac knows changed (one paired, blocked, allowed or forgotten). Whoever holds
@@ -622,5 +679,64 @@ mod tests {
         slot.set_uses(uses(true, false));
         slot.left();
         assert_eq!(slot.pace(), Pace::IDLE, "gone");
+    }
+
+    // Owner 2026-11-29: the Mac drops the PC as it goes to sleep, lets nobody in through its dark
+    // wakes, and asks the PC back once it is awake for real.
+    #[test]
+    fn going_to_sleep_lets_the_pc_go_with_a_goodbye_and_lets_nobody_in() {
+        let ip: std::net::IpAddr = "192.168.1.20".parse().unwrap();
+        let mut slot = Slot::new(pcs());
+        admit(&mut slot, "pc-a").unwrap();
+        slot.arrived("pc-a");
+        slot.came_from(ip);
+        let cut = slot.sleep();
+        assert_eq!(cut, Some(Cut::Sleep));
+        assert_eq!(cut.unwrap().farewell(), Some(super::super::wire::ToPc::Asleep));
+        assert!(slot.asleep());
+        assert!(!slot.is_live());
+        assert_eq!(slot.status(), MouseStatus::Connecting);
+        // A dark wake: the Mac is up but still asleep, and sleeps again with nobody connected.
+        assert_eq!(slot.sleep(), None, "nobody to tell");
+        assert!(slot.asleep());
+        // Awake for real: PCs are let in, and the PC connected at the sleep is asked back.
+        assert_eq!(slot.wake(), Some(AskBack { pc: "pc-a".into(), token: "tok-a".into(), at: ip }));
+        assert!(!slot.asleep());
+        assert_eq!(slot.wake(), None, "asked back once");
+        assert_eq!(admit(&mut slot, "pc-a"), Ok(true));
+    }
+
+    #[test]
+    fn a_pc_only_admitted_when_the_mac_sleeps_loses_the_slot() {
+        let mut slot = Slot::new(pcs());
+        admit(&mut slot, "pc-a").unwrap();
+        assert_eq!(slot.sleep(), None, "no connection to tell");
+        slot.wake();
+        assert_eq!(admit(&mut slot, "pc-b"), Ok(true), "the slot is free");
+    }
+
+    #[test]
+    fn nobody_is_asked_back_who_was_not_connected_or_was_blocked_meanwhile() {
+        let ip: std::net::IpAddr = "192.168.1.20".parse().unwrap();
+        let mut slot = Slot::new(pcs());
+        slot.sleep();
+        assert_eq!(slot.wake(), None, "nobody was connected");
+        assert_eq!(slot.wake(), None, "awake already");
+        admit(&mut slot, "pc-a").unwrap();
+        slot.arrived("pc-a");
+        slot.came_from(ip);
+        slot.sleep();
+        let mut blocked = pcs();
+        blocked[0].2 = false;
+        slot.set_pcs(blocked);
+        assert_eq!(slot.wake(), None);
+        assert!(!slot.asleep());
+    }
+
+    #[test]
+    fn every_cut_reads_in_the_log() {
+        for cut in [Cut::Disconnect, Cut::Drop, Cut::Sleep] {
+            assert!(!cut.log_text().is_empty());
+        }
     }
 }

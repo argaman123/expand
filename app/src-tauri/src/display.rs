@@ -369,6 +369,10 @@ mod imp {
         winwindow::watch_frame(handle);
         winwindow::watch_moves(handle);
         winwindow::on_move_end(move_ended);
+        // Files dropped on the stream cross to the other computer (`expand_core::drag`).
+        if let Err(e) = expand_core::drag::win::accept_drops(handle) {
+            eprintln!("expand: {e}");
+        }
         Ok(())
     }
 
@@ -662,6 +666,8 @@ mod imp {
             None => winwindow::embed(child, parent)?,
         };
         HOST.lock().unwrap().child = child;
+        // A drag over the stream goes to the display window, never to the viewer.
+        expand_core::drag::win::refuse_file_drops(child);
         relayout();
         tell_viewer(app, true);
         // The session ended meanwhile, and its viewer is being stopped: its window is hidden (it

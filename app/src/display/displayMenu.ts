@@ -2,11 +2,11 @@ import { Menu } from "@tauri-apps/api/menu";
 import {
   displayFullScreen, displayStop, displayWindow, getMonitors, saveSettings, type DisplayMode, type SettingsInput, type Status,
 } from "../api";
-import { bitrateOptions, fpsLabel, fpsOptions, rateLabel, resLabel, resolutionOptions } from "../pc/displayOptions";
+import { QUALITIES, fpsLabel, fpsOptions, qualityLabel, resLabel, resolutionOptions } from "../pc/displayOptions";
 
 const quietly = (p: Promise<unknown>) => void p.catch(() => {});
 
-/** The display window's menu (a right click on its title bar): Resolution, Frame rate and Bitrate
+/** The display window's menu (a right click on its title bar): Resolution, Frame rate and Quality
  *  (as in the bar), Monitor, Full screen and Close display. A native menu: the Mac's display
  *  covers the page below the 40px title bar, so nothing the page draws could show there. */
 export async function showDisplayMenu(status: Status | null, mode: DisplayMode | null) {
@@ -19,7 +19,7 @@ export async function showDisplayMenu(status: Status | null, mode: DisplayMode |
   const save = (patch: Partial<SettingsInput>) =>
     quietly(
       saveSettings({
-        width: s.width, height: s.height, fps: s.fps, bitrate_mbps: s.bitrate_mbps, window_mode: s.window_mode,
+        width: s.width, height: s.height, fps: s.fps, quality: s.quality, window_mode: s.window_mode,
         monitor: s.monitor, ...patch,
       }),
     );
@@ -46,12 +46,12 @@ export async function showDisplayMenu(status: Status | null, mode: DisplayMode |
         })),
       },
       {
-        text: "Bitrate",
-        items: bitrateOptions(s.bitrate_mbps).map((v) => ({
-          text: rateLabel(v),
-          checked: v === s.bitrate_mbps,
+        text: "Quality",
+        items: QUALITIES.map((q) => ({
+          text: qualityLabel(q),
+          checked: q === s.quality,
           action: () => {
-            if (v !== s.bitrate_mbps) save({ bitrate_mbps: v });
+            if (q !== s.quality) save({ quality: q });
           },
         })),
       },

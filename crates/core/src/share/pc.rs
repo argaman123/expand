@@ -20,7 +20,43 @@ use tokio_util::sync::CancellationToken;
 
 /// Ctrl+Shift+Alt+Win takes control back from the Mac, whatever state it is in.
 const RELEASE_KEYS: [Linux; 4] = [Linux::KeyLeftCtrl, Linux::KeyLeftShift, Linux::KeyLeftMeta, Linux::KeyLeftAlt];
+/// How long one try waits for the Mac to answer, and then for its handshake.
 const RETRY: Duration = Duration::from_secs(3);
+
+/// The first wait before trying again, once a connection that held was lost...
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+/// ...doubling with each try that does not hold, up to this. A Mac asleep with its lid closed
+/// wakes for a few seconds now and then (a dark wake, which the PC's own tries can set off) and
+/// lets the PC in; then it sleeps and goes silent. Trying every 3 s, as before, connected and
+/// lost it over and over (every 2 to 5 minutes, 2026-11-29).
+const RETRY_MOST: Duration = Duration::from_secs(20);
+/// A connection on which the Mac kept answering this long held: the tries start over when it is
+/// lost. A Mac's dark wake lasts about 10 s (up to a minute), so its connection does not.
+const HELD: Duration = Duration::from_secs(60);
+
+/// How long to wait before the next try, after `failed` tries in a row that did not hold.
+pub fn retry_delay(failed: u32) -> Duration {
+    RETRY_FIRST.saturating_mul(1u32 << failed.min(16)).min(RETRY_MOST)
+}
+
+/// The tries that did not hold, counted on after one more: none when the Mac kept answering on
+/// it for [`HELD`] (`answered_for`), else one more.
+fn failed_after(failed: u32, answered_for: Option<Duration>) -> u32 {
+    match answered_for {
+        Some(held) if held >= HELD => 0,
+        _ => failed.saturating_add(1),
+    }
+}
+
+/// Waits `delay` before the next try; `retry_now` (the user connecting, the Mac asking to be
+/// connected) cuts it short. False when cancelled.
+async fn wait_to_retry(delay: Duration, cancel: &CancellationToken, retry_now: &tokio::sync::Notify) -> bool {
+    tokio::select! {
+        _ = cancel.cancelled() => false,
+        _ = retry_now.notified() => true,
+        _ = tokio::time::sleep(delay) => true,
+    }
+}
 
 /// The connection's identity (the Mac's addresses, this PC's id, the token) decides whether it
 /// must be restarted; what is shared, where the Mac sits and the stream's size never do.
@@ -64,13 +100,15 @@ pub enum SessionEnd {
     /// The Mac closed after this PC's proof without proving itself: its token is not ours.
     Unproven,
     Ended(EndReason),
+    /// The Mac said it is going to sleep (`ToPc::Asleep`).
+    Asleep,
     Cancelled,
 }
 
 /// Only a lost network is worth another try (and a first unproven Mac, which may have been a
-/// blip); a refusal, a goodbye or a stop is final.
+/// blip, and a Mac gone to sleep, which wakes); a refusal, a goodbye or a stop is final.
 pub fn retry_after(end: &SessionEnd) -> bool {
-    matches!(end, SessionEnd::Network(_) | SessionEnd::Unproven)
+    matches!(end, SessionEnd::Network(_) | SessionEnd::Unproven | SessionEnd::Asleep)
 }
 
 /// How many unproven handshakes in a row mean the Mac no longer knows this PC's pairing.
@@ -105,14 +143,16 @@ fn position(side: Side) -> Position {
 }
 
 /// Runs until cancelled or ended (by the Mac, or a refusal), reconnecting only after the
-/// network was lost. Sets `Ended` before returning when the run ended on its own.
+/// network was lost, with longer waits while the tries do not hold ([`retry_delay`]), or after
+/// the Mac went to sleep, slowly ([`Tries`]); `retry_now` tries again at once. Sets `Ended` before returning when the run ended on its own.
 pub async fn run(
     settings: PcSettings,
     live: watch::Receiver<Live>,
     status: watch::Sender<MouseStatus>,
     cancel: CancellationToken,
+    retry_now: std::sync::Arc<tokio::sync::Notify>,
 ) {
-    run_on(settings, live, status, cancel, INPUT_PORT).await
+    run_on(settings, live, status, cancel, INPUT_PORT, retry_now).await
 }
 
 /// `run` against a chosen port (the Mac's is always `INPUT_PORT`; tests use another).
@@ -122,35 +162,84 @@ async fn run_on(
     status: watch::Sender<MouseStatus>,
     cancel: CancellationToken,
     port: u16,
+    retry_now: std::sync::Arc<tokio::sync::Notify>,
 ) {
     winwindow::use_physical_pixels();
     status.send_replace(MouseStatus::Connecting);
     let mut unproven = 0;
+    let mut tries = Tries::default();
     loop {
         // The session watches `cancel` itself, so it can give control back properly first.
-        let end = judge(session(&settings, &mut live, &status, &cancel, port).await, &mut unproven);
+        let mut answered_for = None;
+        let end = judge(session(&settings, &mut live, &status, &cancel, port, &mut answered_for).await, &mut unproven);
         if cancel.is_cancelled() {
             return;
         }
-        match &end {
-            SessionEnd::Network(reason) => {
-                status.send_replace(MouseStatus::Lost(reason.clone()));
-            }
-            SessionEnd::Unproven => {
-                status.send_replace(MouseStatus::Lost(ShareHandshakeError::Unproven.to_string()));
-            }
-            SessionEnd::Ended(reason) => {
-                status.send_replace(MouseStatus::Ended(reason.clone()));
-            }
-            SessionEnd::Cancelled => {}
+        let first_failure = tries.failed == 0;
+        let was_asleep = tries.asleep;
+        let (shown, delay) = tries.ended(&end, answered_for);
+        // Why it ended goes in the log: the Mac's log alone could not tell (2026-11-29). A try
+        // that never connected is told once, not every few seconds while the Mac sleeps.
+        if answered_for.is_some() || (first_failure && !was_asleep) || !retry_after(&end) {
+            let held = answered_for.map(|d| format!(", the Mac answered for {} s", d.as_secs())).unwrap_or_default();
+            let next = if retry_after(&end) { format!("; trying again in {} s", delay.as_secs()) } else { String::new() };
+            crate::sharelog::line(format!("connection to the Mac ended: {}{held}{next}", end_text(&end)));
+        }
+        if let Some(shown) = shown {
+            status.send_replace(shown);
         }
         if !retry_after(&end) {
             return;
         }
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = tokio::time::sleep(RETRY) => {}
+        if !wait_to_retry(delay, &cancel, &retry_now).await {
+            return;
         }
+    }
+}
+
+/// What the run keeps from one try to the next.
+#[derive(Debug, Default)]
+struct Tries {
+    /// The tries in a row that did not hold ([`failed_after`]).
+    failed: u32,
+    /// The Mac said it went to sleep, and has not let this PC in since.
+    asleep: bool,
+}
+
+impl Tries {
+    /// A session ended `end`, the Mac having answered on it for `answered_for` (`None`: it never
+    /// connected). Returns what to show (`None`: leave it) and how long to wait before the next
+    /// try. While the Mac sleeps the tries are slow from the first, and one it turns away shows
+    /// nothing new: the device stays "not connected", never flipping to connecting and back.
+    fn ended(&mut self, end: &SessionEnd, answered_for: Option<Duration>) -> (Option<MouseStatus>, Duration) {
+        if answered_for.is_some() {
+            self.asleep = false;
+        }
+        if *end == SessionEnd::Asleep {
+            self.asleep = true;
+        }
+        let delay = if self.asleep { RETRY_MOST } else { retry_delay(self.failed) };
+        self.failed = failed_after(self.failed, answered_for);
+        let shown = match end {
+            SessionEnd::Asleep => Some(MouseStatus::Asleep),
+            SessionEnd::Network(_) | SessionEnd::Unproven if self.asleep => None,
+            SessionEnd::Network(reason) => Some(MouseStatus::Lost(reason.clone())),
+            SessionEnd::Unproven => Some(MouseStatus::Lost(ShareHandshakeError::Unproven.to_string())),
+            SessionEnd::Ended(reason) => Some(MouseStatus::Ended(reason.clone())),
+            SessionEnd::Cancelled => None,
+        };
+        (shown, delay)
+    }
+}
+
+/// How a session's end reads in the log.
+fn end_text(end: &SessionEnd) -> String {
+    match end {
+        SessionEnd::Network(reason) => reason.clone(),
+        SessionEnd::Unproven => ShareHandshakeError::Unproven.to_string(),
+        SessionEnd::Ended(reason) => format!("{reason:?}"),
+        SessionEnd::Asleep => "the Mac is going to sleep".to_string(),
+        SessionEnd::Cancelled => "stopped".to_string(),
     }
 }
 
@@ -160,6 +249,9 @@ enum Next {
     Heartbeat,
     ClipboardCheck,
     SendPiece,
+    /// The drag over the display window changed.
+    Drag,
+    DragPiece,
     Changed(bool),
     Stop,
 }
@@ -171,6 +263,13 @@ async fn send_within<W: tokio::io::AsyncWrite + Unpin>(to_mac: &mut super::chann
 }
 
 const LOST: &str = "lost the connection to the Mac";
+
+/// Whether the pointer crosses the edge to the Mac: with the mouse shared, except in Mirror mode,
+/// where the Mac is used through the display window ("Mirror keeps everything, basically
+/// everything" but the crossing).
+fn crosses(now: Toggles) -> bool {
+    now.mouse && !now.mirror
+}
 
 /// Starts watching the mouse and keyboard for the Mac's edge.
 async fn open_capture(side: Side) -> Result<InputCapture, String> {
@@ -189,6 +288,7 @@ async fn session(
     status: &watch::Sender<MouseStatus>,
     cancel: &CancellationToken,
     port: u16,
+    answered_for: &mut Option<Duration>,
 ) -> SessionEnd {
     let addrs: Vec<SocketAddr> = settings.macs.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
     // A stop while the Mac is not answering is not kept waiting (it holds the app's lock).
@@ -231,8 +331,8 @@ async fn session(
         return SessionEnd::Network(LOST.to_string());
     }
     let mut from_mac = from_mac.into_queue::<ToPc>();
-    // Mouse and keyboard: only when switched on.
-    let mut capture = if mouse_on {
+    // Mouse and keyboard: only when switched on, and not while the display is a mirror.
+    let mut capture = if crosses(now) {
         match open_capture(placement.side).await {
             Ok(c) => Some(c),
             Err(e) => return SessionEnd::Network(e),
@@ -259,6 +359,12 @@ async fn session(
     let mut layout = 0usize;
     let mac_name = if mac.name.is_empty() { mac.id.clone() } else { mac.name.clone() };
     status.send_replace(MouseStatus::Connected { mac_id: mac.id, mac_name, uses: None, problem: None, from: None, rtt_ms: None });
+    // Files dragged onto the display window cross while connected, whatever is shared. A drag
+    // already under way when the session starts is not this session's.
+    let _link = crate::drag::LinkUp::new();
+    let mut drags = crate::drag::pc_drags().subscribe();
+    let mut drag_sent = drags.borrow_and_update().clone();
+    let mut drag_feeds: std::collections::VecDeque<crate::drag::Feed> = std::collections::VecDeque::new();
     crate::sharelog::line(format!(
         "connected to the Mac (mouse {mouse_on}, clipboard {clipboard_on}, language {language_on})"
     ));
@@ -274,6 +380,9 @@ async fn session(
     // The round trip last reported (to the status and the Mac), and when.
     let mut reported: Option<(u32, tokio::time::Instant)> = None;
     let mut last_heard = tokio::time::Instant::now();
+    // How long the Mac kept answering, for how soon to try again once this ends.
+    let connected_at = last_heard;
+    *answered_for = Some(Duration::ZERO);
     let result = loop {
         let next = tokio::select! {
             biased;
@@ -281,12 +390,16 @@ async fn session(
             e = next_captured(&mut capture) => Next::Captured(e),
             m = from_mac.recv() => Next::FromMac(m),
             _ = heartbeat.tick() => Next::Heartbeat,
+            // Ahead of the pieces, so the Mac's pointer never waits behind a large file.
+            Ok(()) = drags.changed() => Next::Drag,
             _ = clip_tick.tick(), if clipboard.is_some() => Next::ClipboardCheck,
             _ = std::future::ready(()), if !outbox.is_empty() => Next::SendPiece,
+            _ = std::future::ready(()), if !drag_feeds.is_empty() => Next::DragPiece,
             changed = live.changed(), if live_open => Next::Changed(changed.is_ok()),
         };
         if matches!(next, Next::FromMac(Some(Ok(_)))) {
             last_heard = tokio::time::Instant::now();
+            *answered_for = Some(last_heard - connected_at);
         }
         match next {
             Next::Captured(Some(Ok((_, CaptureEvent::Begin)))) => {
@@ -387,6 +500,7 @@ async fn session(
                 }
             }
             Next::FromMac(Some(Ok(ToPc::Disconnect))) => break SessionEnd::Ended(EndReason::ByMac),
+            Next::FromMac(Some(Ok(ToPc::Asleep))) => break SessionEnd::Asleep,
             Next::FromMac(Some(Ok(ToPc::HandBack(back)))) => {
                 if let Some(monitor) = over_on_mac.take() {
                     if let Some(c) = capture.as_mut() {
@@ -405,7 +519,13 @@ async fn session(
             Next::FromMac(_) => break SessionEnd::Network(LOST.to_string()),
             Next::Heartbeat => {
                 if last_heard.elapsed() > pace.silence {
-                    break SessionEnd::Network("the Mac stopped answering".to_string());
+                    // A loop held up longer than the silence (by a slow call) finds the heartbeat
+                    // due before the reader had a turn: the Mac's answers may be waiting there.
+                    tokio::task::yield_now().await;
+                    if from_mac.is_empty() {
+                        let quiet = last_heard.elapsed().as_secs();
+                        break SessionEnd::Network(format!("the Mac stopped answering (nothing for {quiet} s)"));
+                    }
                 }
                 // While idle nothing is timed at all.
                 pings.sent((!pace.is_idle()).then(tokio::time::Instant::now));
@@ -435,14 +555,44 @@ async fn session(
                     }
                 }
             }
+            Next::Drag => {
+                let now = drags.borrow_and_update().clone();
+                let picture = winwindow::viewer_window()
+                    .and_then(winwindow::client_area)
+                    .map(|window| picture_area(window, stream_size));
+                let steps = crate::drag::pc::steps(drag_sent.as_ref(), now.as_ref());
+                drag_sent = now;
+                let mut sent = true;
+                for message in crate::drag::pc::messages(steps, picture, &mut drag_feeds) {
+                    if !matches!(message, crate::drag::DragMsg::Move { .. }) {
+                        crate::sharelog::line(format!("drag: to the Mac, {} (picture {})", message.kind(), picture.is_some()));
+                    }
+                    if !send_within(&mut to_mac, &ToMac::Drag(message)).await {
+                        sent = false;
+                        break;
+                    }
+                }
+                if !sent {
+                    break SessionEnd::Network(LOST.to_string());
+                }
+            }
+            Next::DragPiece => {
+                if let Some(message) = crate::drag::pc::next_piece(&mut drag_feeds) {
+                    if !send_within(&mut to_mac, &ToMac::Drag(message)).await {
+                        break SessionEnd::Network(LOST.to_string());
+                    }
+                }
+            }
             Next::Changed(open) => {
                 live_open = open;
                 let next = *live.borrow_and_update();
                 let now = next.toggles;
                 let (mouse, clip, language) = (now.mouse, now.mouse && now.clipboard, now.mouse && now.language);
                 // The capture watches one edge: the Mac moving to another side needs a new one.
+                // A mirror starting takes the pointer back like the mouse going off.
                 let moved = next.placement.side != placement.side;
-                if !mouse || moved {
+                let crossing = crosses(now);
+                if !crossing || moved {
                     if let Some(mut c) = capture.take() {
                         // Give control back before the capture goes away.
                         if over_on_mac.take().is_some() && take_back(&mut c, &mut to_mac, &mut cmd_keys).await.is_err() {
@@ -453,7 +603,7 @@ async fn session(
                     }
                 }
                 (placement, stream_size) = (next.placement, next.stream);
-                if mouse && capture.is_none() {
+                if crossing && capture.is_none() {
                     match open_capture(placement.side).await {
                         Ok(c) => capture = Some(c),
                         Err(e) => break SessionEnd::Network(e),
@@ -648,6 +798,75 @@ mod tests {
         assert_eq!(judge(SessionEnd::Unproven, &mut n), SessionEnd::Unproven, "not in a row");
     }
 
+    fn nudge() -> std::sync::Arc<tokio::sync::Notify> {
+        std::sync::Arc::default()
+    }
+
+    // 2026-11-29: the PC tried every 3 s, for ever. A Mac asleep with its lid closed woke for a
+    // few seconds now and then, let the PC in, and went silent again: connected and lost every
+    // 2 to 5 minutes, all afternoon.
+    #[test]
+    fn tries_that_do_not_hold_wait_longer_and_longer_up_to_a_limit() {
+        let s = Duration::from_secs;
+        let waits: Vec<Duration> = (0..8).map(retry_delay).collect();
+        assert_eq!(waits, [s(1), s(2), s(4), s(8), s(16), s(20), s(20), s(20)]);
+        assert_eq!(retry_delay(u32::MAX), RETRY_MOST, "however many");
+    }
+
+    #[test]
+    fn only_a_connection_the_mac_kept_answering_on_starts_the_tries_over() {
+        let s = Duration::from_secs;
+        assert_eq!(failed_after(5, Some(s(3600))), 0, "a connection that held: quick again");
+        assert_eq!(failed_after(5, Some(HELD)), 0);
+        // A dark wake: connected, answered for 10 s, then the Mac slept.
+        assert_eq!(failed_after(5, Some(s(10))), 6);
+        assert_eq!(failed_after(0, Some(s(10))), 1);
+        // Never connected.
+        assert_eq!(failed_after(2, None), 3);
+        assert_eq!(failed_after(u32::MAX, None), u32::MAX);
+    }
+
+    #[tokio::test]
+    async fn trying_again_at_once_cuts_a_long_wait_short() {
+        let (cancel, retry_now) = (CancellationToken::new(), nudge());
+        let poke = retry_now.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            poke.notify_waiters();
+        });
+        let waited = tokio::time::Instant::now();
+        assert!(wait_to_retry(Duration::from_secs(60), &cancel, &retry_now).await);
+        assert!(waited.elapsed() < Duration::from_secs(5), "waited {:?}", waited.elapsed());
+        cancel.cancel();
+        assert!(!wait_to_retry(Duration::from_secs(60), &cancel, &retry_now).await, "a stop ends the wait");
+    }
+
+    // A Mac that lets the PC in and loses it again each time, never for long (a Mac in its dark
+    // wakes), is tried less and less often.
+    #[tokio::test]
+    async fn a_mac_that_keeps_dropping_the_pc_is_tried_less_often() {
+        tokio::task::LocalSet::new().run_until(async {
+            let (l, port) = listener().await;
+            let (status, mut rx) = watch::channel(MouseStatus::Off);
+            let cancel = CancellationToken::new();
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port, nudge()));
+            let mut arrivals = Vec::new();
+            for _ in 0..4 {
+                let (stream, _) = tokio::time::timeout(Duration::from_secs(15), l.accept()).await.expect("a try").unwrap();
+                arrivals.push(std::time::Instant::now());
+                let halves = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
+                wait_for(&mut rx, |s| matches!(s, MouseStatus::Connected { .. })).await;
+                drop(halves);
+                wait_for(&mut rx, |s| matches!(s, MouseStatus::Lost(_))).await;
+            }
+            let waits: Vec<Duration> = arrivals.windows(2).map(|w| w[1] - w[0]).collect();
+            // 1 s, 2 s, 4 s, each with the handshake on top.
+            assert!(waits[1] > waits[0] && waits[2] >= waits[0] + Duration::from_secs(2), "{waits:?}");
+            cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+        }).await;
+    }
+
     // Final review I1: a Mac that knows this PC but holds another token dropped it after its
     // proof; the PC called that a lost network and retried for ever.
     #[tokio::test]
@@ -655,7 +874,7 @@ mod tests {
         tokio::task::LocalSet::new().run_until(async {
             let (l, port) = listener().await;
             let (status, mut rx) = watch::channel(MouseStatus::Off);
-            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, CancellationToken::new(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, CancellationToken::new(), port, nudge()));
             let stale = |_: &str| Admit::Accept { token: "b".repeat(64) };
             let (stream, _) = l.accept().await.unwrap();
             assert!(mac_handshake(stream, &mac(), stale).await.is_err());
@@ -667,9 +886,101 @@ mod tests {
         }).await;
     }
 
+    // Mirror mode: the Mac is used through the display window, so the pointer never crosses the
+    // edge; the mouse setting itself, and the clipboard and language that hang on it, stay.
+    #[test]
+    fn a_mirror_suspends_the_crossing() {
+        let on = Toggles { mouse: true, clipboard: true, language: true, ..Toggles::default() };
+        assert!(crosses(on));
+        assert!(!crosses(Toggles { mirror: true, ..on }));
+        assert!(!crosses(Toggles { mouse: false, ..on }));
+        assert!(!crosses(Toggles { mouse: false, mirror: true, ..on }));
+    }
+
+    // Owner 2026-11-29: a Mac that says it is going to sleep shows as not connected, and the PC
+    // tries again only slowly, without flipping between connecting and connected.
+    #[test]
+    fn a_mac_gone_to_sleep_is_tried_slowly_and_shows_no_connecting_meanwhile() {
+        let s = Duration::from_secs;
+        let mut tries = Tries::default();
+        assert_eq!(tries.ended(&SessionEnd::Asleep, Some(s(600))), (Some(MouseStatus::Asleep), RETRY_MOST), "slow from the first");
+        // The Mac, asleep or in a dark wake, turns the tries away: nothing new is shown.
+        assert_eq!(tries.ended(&SessionEnd::Network("not answering".into()), None), (None, RETRY_MOST));
+        assert_eq!(tries.ended(&SessionEnd::Network("closed during the handshake".into()), None), (None, RETRY_MOST));
+        assert_eq!(tries.ended(&SessionEnd::Unproven, None), (None, RETRY_MOST));
+        // A refusal still shows.
+        let mut refused = Tries { asleep: true, ..Tries::default() };
+        assert_eq!(refused.ended(&SessionEnd::Ended(EndReason::Blocked), None).0, Some(MouseStatus::Ended(EndReason::Blocked)));
+        // Awake: it let the PC in; a loss after that is an ordinary one.
+        let (shown, delay) = tries.ended(&SessionEnd::Network("gone".into()), Some(s(5)));
+        assert_eq!(shown, Some(MouseStatus::Lost("gone".into())));
+        assert!(delay < RETRY_MOST, "{delay:?}");
+        assert!(!tries.asleep);
+    }
+
+    #[test]
+    fn an_ordinary_loss_waits_longer_and_longer() {
+        let s = Duration::from_secs;
+        let mut tries = Tries::default();
+        let waits: Vec<Duration> = (0..3).map(|_| tries.ended(&SessionEnd::Network("x".into()), None).1).collect();
+        assert_eq!(waits, [s(1), s(2), s(4)]);
+        assert_eq!(tries.ended(&SessionEnd::Network("x".into()), None).0, Some(MouseStatus::Lost("x".into())));
+    }
+
+    #[tokio::test]
+    async fn the_mac_going_to_sleep_shows_not_connected_and_waits_for_the_nudge() {
+        tokio::task::LocalSet::new().run_until(async {
+            let (l, port) = listener().await;
+            let (status, mut rx) = watch::channel(MouseStatus::Off);
+            let (cancel, retry_now) = (CancellationToken::new(), nudge());
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port, retry_now.clone()));
+            let (stream, _) = l.accept().await.unwrap();
+            let ((_from_pc, mut to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
+            wait_for(&mut rx, |s| matches!(s, MouseStatus::Connected { .. })).await;
+            to_pc.send(&ToPc::Asleep).await.unwrap();
+            wait_for(&mut rx, |s| *s == MouseStatus::Asleep).await;
+            // No quick try: the first is a slow backoff's wait away.
+            assert!(tokio::time::timeout(Duration::from_millis(2500), l.accept()).await.is_err(), "tried again too soon");
+            assert_eq!(*rx.borrow(), MouseStatus::Asleep);
+            // The Mac woke and asks: the PC comes at once.
+            retry_now.notify_waiters();
+            let (stream, _) = tokio::time::timeout(Duration::from_secs(3), l.accept()).await.expect("a try at once").unwrap();
+            mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
+            wait_for(&mut rx, |s| matches!(s, MouseStatus::Connected { .. })).await;
+            cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+        }).await;
+    }
+
+    // While the Mac sleeps it turns the PC away at the door: the PC keeps showing it asleep.
+    #[tokio::test]
+    async fn a_try_the_sleeping_mac_turns_away_changes_nothing_on_screen() {
+        tokio::task::LocalSet::new().run_until(async {
+            let (l, port) = listener().await;
+            let (status, mut rx) = watch::channel(MouseStatus::Off);
+            let (cancel, retry_now) = (CancellationToken::new(), nudge());
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port, retry_now.clone()));
+            let (stream, _) = l.accept().await.unwrap();
+            let ((_from_pc, mut to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
+            to_pc.send(&ToPc::Asleep).await.unwrap();
+            wait_for(&mut rx, |s| *s == MouseStatus::Asleep).await;
+            rx.borrow_and_update();
+            // The user connects (or a dark wake's nudge): the Mac drops the connection unanswered.
+            retry_now.notify_waiters();
+            let (stream, _) = tokio::time::timeout(Duration::from_secs(3), l.accept()).await.expect("a try").unwrap();
+            drop(stream);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!rx.has_changed().unwrap(), "shown again: {:?}", *rx.borrow());
+            assert_eq!(*rx.borrow(), MouseStatus::Asleep);
+            cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+        }).await;
+    }
+
     #[test]
     fn only_network_loss_is_retried() {
         assert!(retry_after(&SessionEnd::Network("gone".into())));
+        assert!(retry_after(&SessionEnd::Asleep), "a Mac gone to sleep wakes");
         for end in [
             SessionEnd::Cancelled,
             SessionEnd::Ended(EndReason::ByMac),
@@ -695,7 +1006,7 @@ mod tests {
             token: TOKEN.into(),
             placement: Placement::default(),
             stream: (1920, 1080),
-            toggles: Toggles { mouse: false, clipboard: true, language: true, display: false, ctrl_as_cmd: true, reverse_scroll: false },
+            toggles: Toggles { mouse: false, clipboard: true, language: true, display: false, ctrl_as_cmd: true, reverse_scroll: false, mirror: false },
         }
     }
 
@@ -750,7 +1061,7 @@ mod tests {
         tokio::task::LocalSet::new().run_until(async {
             let (l, port) = listener().await;
             let (status, mut rx) = watch::channel(MouseStatus::Off);
-            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, CancellationToken::new(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, CancellationToken::new(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, mut to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             let mut from_pc = from_pc.into_queue::<ToMac>();
@@ -772,7 +1083,7 @@ mod tests {
     #[test]
     fn roles_with_different_toggles_placement_or_stream_are_the_same_connection() {
         let mut other = settings();
-        other.toggles = Toggles { mouse: true, clipboard: false, language: false, display: true, ctrl_as_cmd: false, reverse_scroll: true };
+        other.toggles = Toggles { mouse: true, clipboard: false, language: false, display: true, ctrl_as_cmd: false, reverse_scroll: true, mirror: false };
         assert_eq!(settings(), other, "toggles never restart the connection");
         other.placement = Placement { side: crate::side::Side::Bottom, monitor: Some(2) };
         other.stream = (1280, 720);
@@ -792,7 +1103,7 @@ mod tests {
             let (status, mut rx) = watch::channel(MouseStatus::Off);
             let cancel = CancellationToken::new();
             let (live_tx, live_rx) = live(&settings());
-            let run = tokio::task::spawn_local(run_on(settings(), live_rx, status, cancel.clone(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), live_rx, status, cancel.clone(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, _to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             let mut from_pc = from_pc.into_queue::<ToMac>();
@@ -829,7 +1140,7 @@ mod tests {
             // A documentation-only address: nothing answers there.
             let mut nowhere = settings();
             nowhere.macs = vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))];
-            let run = tokio::task::spawn_local(run_on(nowhere.clone(), live(&nowhere).1, status, cancel.clone(), 47801));
+            let run = tokio::task::spawn_local(run_on(nowhere.clone(), live(&nowhere).1, status, cancel.clone(), 47801, nudge()));
             tokio::time::sleep(Duration::from_millis(100)).await;
             let stopped = std::time::Instant::now();
             cancel.cancel();
@@ -845,7 +1156,7 @@ mod tests {
             let (status, mut rx) = watch::channel(MouseStatus::Off);
             let cancel = CancellationToken::new();
             let (toggles_tx, toggles_rx) = live(&settings());
-            let run = tokio::task::spawn_local(run_on(settings(), toggles_rx, status, cancel.clone(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), toggles_rx, status, cancel.clone(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, _to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             let mut from_pc = from_pc.into_queue::<ToMac>();
@@ -894,7 +1205,7 @@ mod tests {
             let (status, mut rx) = watch::channel(MouseStatus::Off);
             let cancel = CancellationToken::new();
             let (toggles_tx, toggles_rx) = live(&settings());
-            let run = tokio::task::spawn_local(run_on(settings(), toggles_rx, status, cancel.clone(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), toggles_rx, status, cancel.clone(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, _to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             let mut from_pc = from_pc.into_queue::<ToMac>();
@@ -925,7 +1236,7 @@ mod tests {
             let (l, port) = listener().await;
             let (status, mut rx) = watch::channel(MouseStatus::Off);
             let cancel = CancellationToken::new();
-            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, _to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             let mut from_pc = from_pc.into_queue::<ToMac>();
@@ -952,7 +1263,7 @@ mod tests {
             let (l, port) = listener().await;
             let (status, mut rx) = watch::channel(MouseStatus::Off);
             let cancel = CancellationToken::new();
-            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             wait_for(&mut rx, |s| matches!(s, MouseStatus::Connected { .. })).await;
@@ -981,7 +1292,7 @@ mod tests {
             let (status, mut rx) = watch::channel(MouseStatus::Off);
             let cancel = CancellationToken::new();
             let (live_tx, live_rx) = live(&busy());
-            let run = tokio::task::spawn_local(run_on(busy(), live_rx, status, cancel.clone(), port));
+            let run = tokio::task::spawn_local(run_on(busy(), live_rx, status, cancel.clone(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, mut to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             let mut from_pc = from_pc.into_queue::<ToMac>();
@@ -1028,7 +1339,7 @@ mod tests {
             let (l, port) = listener().await;
             let (status, mut rx) = watch::channel(MouseStatus::Off);
             let cancel = CancellationToken::new();
-            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, cancel.clone(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, mut to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             let mut from_pc = from_pc.into_queue::<ToMac>();
@@ -1064,7 +1375,7 @@ mod tests {
             let (status, mut rx) = watch::channel(MouseStatus::Off);
             let cancel = CancellationToken::new();
             let (live_tx, live_rx) = live(&settings());
-            let run = tokio::task::spawn_local(run_on(settings(), live_rx, status, cancel.clone(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), live_rx, status, cancel.clone(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let ((from_pc, mut to_pc), _) = mac_handshake(stream, &mac(), |_| Admit::Accept { token: TOKEN.into() }).await.unwrap();
             let mut from_pc = from_pc.into_queue::<ToMac>();
@@ -1105,7 +1416,7 @@ mod tests {
         tokio::task::LocalSet::new().run_until(async {
             let (l, port) = listener().await;
             let (status, rx) = watch::channel(MouseStatus::Off);
-            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, CancellationToken::new(), port));
+            let run = tokio::task::spawn_local(run_on(settings(), live(&settings()).1, status, CancellationToken::new(), port, nudge()));
             let (stream, _) = l.accept().await.unwrap();
             let _ = mac_handshake(stream, &mac(), |_| Admit::Refuse(Refusal::Busy { by: "Other PC".into() })).await;
             tokio::time::timeout(Duration::from_secs(5), run).await.expect("the run returned").unwrap();

@@ -1,7 +1,7 @@
 //! What the app remembers while running, kept free of window code so it can be tested.
 
 use serde::Serialize;
-use expand_core::config::{Config, Peer, Placement, StreamSettings, WindowMode};
+use expand_core::config::{Config, Peer, Placement, Quality, StreamSettings, WindowMode};
 use expand_core::side::Side;
 use expand_core::mouse::{EndReason, MouseRole, MouseStatus, Uses};
 use expand_core::share::admit::KnownPc;
@@ -19,7 +19,8 @@ pub struct SettingsDto {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub bitrate_mbps: u32,
+    /// "light", "balanced", "high" or "best"; the bitrate follows from it.
+    pub quality: Quality,
     pub window_mode: String,
     /// The monitor number the viewer opens on; `None`: toward the Mac.
     pub monitor: Option<u32>,
@@ -69,7 +70,7 @@ pub struct StatusDto {
     /// PC: the wheel scrolls the Mac the other way round (sharing and the display).
     pub reverse_scroll: bool,
     /// PC: the Mac's sound plays on the PC while the display runs.
-    pub mac_sound: bool,
+    pub share_sound: bool,
     /// Other addresses the Mac reported (Tailscale, a cable link, another network).
     pub peer_addresses: Vec<String>,
     /// PC side: the smoothed round trip to the connected Mac, in ms.
@@ -78,6 +79,9 @@ pub struct StatusDto {
     pub viewer_monitor: Option<u32>,
     /// Mac side: the size of the display the Mac is running for a PC, while it runs.
     pub display: Option<DisplayDto>,
+    /// PC: the display starting or running is a mirror (Mirror mode); the pointer does not
+    /// cross the edge meanwhile.
+    pub mirror: bool,
 }
 
 /// Whether the display starts as the connection to the Mac is `now` (PC, with the option
@@ -157,8 +161,8 @@ pub struct SizeTracking<'a, E> {
 
 #[async_trait::async_trait]
 impl<E: expand_core::session::HostEngines> expand_core::session::HostEngines for SizeTracking<'_, E> {
-    async fn start(&mut self, width: u32, height: u32, fps: u32) -> Result<(), expand_core::sunshine::EngineError> {
-        let result = self.inner.start(width, height, fps).await;
+    async fn start(&mut self, width: u32, height: u32, fps: u32, mirror: bool) -> Result<(), expand_core::sunshine::EngineError> {
+        let result = self.inner.start(width, height, fps, mirror).await;
         self.state.set_display_size(result.is_ok().then_some(DisplayDto { width, height, fps }));
         result
     }
@@ -204,6 +208,18 @@ pub fn tray_text(state: &str, mouse_state: &str) -> String {
     }
 }
 
+/// Whether the tray (menu-bar) icon shows "sharing is on". The PC: the display is starting or
+/// running, or the mouse crossing is running. The Mac: the PC is connected and using it for
+/// something. The two sides read different fields because the Mac has no display state of its own.
+pub fn sharing_active(status: &StatusDto) -> bool {
+    if status.role == "client" {
+        matches!(status.state, "connecting" | "connected") || status.mouse_state == "running"
+    } else {
+        status.connection == "connected"
+            && status.uses.as_ref().is_some_and(|u| u.mouse || u.clipboard || u.display)
+    }
+}
+
 /// One command in the PC tray; `checked` is `Some` for the two toggles.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayAction {
@@ -223,7 +239,8 @@ pub fn client_tray_actions(status: &StatusDto) -> Vec<TrayAction> {
     let toggle = |id, label, enabled, on| TrayAction { id, label, enabled, checked: Some(on) };
     vec![
         toggle("mouse", "Mouse and keyboard", true, status.mouse_sharing),
-        toggle("display", "Extended display", connected || display_on, display_on),
+        // A running mirror is named as such, and unchecking it ends it.
+        toggle("display", if status.mirror { "Mirror" } else { "Extended display" }, connected || display_on, display_on),
         if connected {
             TrayAction { id: "disconnect", label: "Disconnect", enabled: true, checked: None }
         } else {
@@ -241,7 +258,11 @@ pub struct AppState {
     pub cfg: Mutex<Config>,
     pub path: PathBuf,
     pub state: watch::Sender<State>,
-    active: Mutex<Option<CancellationToken>>,
+    /// The display session starting or running, and whether it is a mirror (Mirror mode).
+    active: Mutex<Option<(CancellationToken, bool)>>,
+    /// Whether the last display session was a mirror: a display that comes back, or restarts
+    /// for new settings, comes back as it was.
+    last_mirror: AtomicBool,
     config_error: Mutex<Option<String>>,
     /// The mouse-sharing engine's last reported status.
     mouse_status: Mutex<MouseStatus>,
@@ -398,7 +419,7 @@ fn viewer_monitor_number(_peer: Option<&Peer>) -> Option<u32> {
 }
 
 fn prefs_of(cfg: &Config) -> expand_core::moonlight::Prefs {
-    expand_core::moonlight::Prefs { reverse_scroll: cfg.reverse_scroll, sound_here: cfg.mac_sound }
+    expand_core::moonlight::Prefs { reverse_scroll: cfg.reverse_scroll, sound_here: cfg.share_sound }
 }
 
 impl AppState {
@@ -412,6 +433,7 @@ impl AppState {
             path,
             state: watch::channel(State::Disconnected).0,
             active: Mutex::new(None),
+            last_mirror: AtomicBool::new(false),
             config_error: Mutex::new(config_error),
             mouse_status: Mutex::new(MouseStatus::Off),
             pairing: Mutex::new(None),
@@ -430,14 +452,16 @@ impl AppState {
         }
     }
 
-    /// Claims the single session slot. `None` when a session is already running.
-    pub fn begin_session(&self) -> Option<CancellationToken> {
+    /// Claims the single session slot, for a mirror when `mirror` (Mirror mode). `None` when a
+    /// session is already running.
+    pub fn begin_session(&self, mirror: bool) -> Option<CancellationToken> {
         let mut active = self.active.lock().unwrap();
         if active.is_some() {
             return None;
         }
         let token = CancellationToken::new();
-        *active = Some(token.clone());
+        *active = Some((token.clone(), mirror));
+        self.last_mirror.store(mirror, Ordering::SeqCst);
         self.dropped_under_display.store(false, Ordering::SeqCst);
         self.comeback.store(false, Ordering::SeqCst);
         Some(token)
@@ -480,10 +504,21 @@ impl AppState {
         self.active.lock().unwrap().is_some()
     }
 
+    /// Whether the display session starting or running is a mirror. While it is, the pointer
+    /// does not cross to the Mac (`Toggles::mirror`); the saved mouse setting is left alone.
+    pub fn mirroring(&self) -> bool {
+        self.active.lock().unwrap().as_ref().is_some_and(|(_, mirror)| *mirror)
+    }
+
+    /// Whether the last display session was a mirror, for a display that comes back.
+    pub fn last_was_mirror(&self) -> bool {
+        self.last_mirror.load(Ordering::SeqCst)
+    }
+
     /// Asks the running session to stop. False when there is none.
     pub fn cancel_session(&self) -> bool {
         match self.active.lock().unwrap().as_ref() {
-            Some(token) => {
+            Some((token, _)) => {
                 token.cancel();
                 true
             }
@@ -515,8 +550,7 @@ impl AppState {
     pub fn save_settings(&self, s: StreamSettings) -> Result<(), String> {
         let ok = (640..=7680).contains(&s.width)
             && (360..=4320).contains(&s.height)
-            && (10..=240).contains(&s.fps)
-            && (1_000..=150_000).contains(&s.bitrate_kbps);
+            && (10..=240).contains(&s.fps);
         if !ok {
             return Err("those settings are out of range".to_string());
         }
@@ -608,8 +642,8 @@ impl AppState {
     }
 
     /// From the next display started ([`stream_prefs`](Self::stream_prefs)).
-    pub fn set_mac_sound(&self, enabled: bool) -> Result<(), String> {
-        self.update(|cfg| cfg.mac_sound = enabled)?;
+    pub fn set_share_sound(&self, enabled: bool) -> Result<(), String> {
+        self.update(|cfg| cfg.share_sound = enabled)?;
         expand_core::moonlight::set_prefs(self.stream_prefs());
         Ok(())
     }
@@ -1000,7 +1034,7 @@ impl AppState {
     }
 
     pub fn set_mouse_status(&self, status: MouseStatus) {
-        if matches!(status, MouseStatus::Lost(_) | MouseStatus::Connecting) && self.has_session() {
+        if matches!(status, MouseStatus::Lost(_) | MouseStatus::Connecting | MouseStatus::Asleep) && self.has_session() {
             self.dropped_under_display.store(true, Ordering::SeqCst);
         }
         match &status {
@@ -1058,6 +1092,7 @@ impl AppState {
                     display: self.has_session(),
                     ctrl_as_cmd: cfg.ctrl_as_cmd,
                     reverse_scroll: cfg.reverse_scroll,
+                    mirror: self.mirroring(),
                 },
             }));
         }
@@ -1266,9 +1301,10 @@ impl AppState {
         self.cfg.lock().unwrap().stay_awake
     }
 
-    /// Whether the Mac should be kept from sleeping: a PC is connected and the setting is on.
+    /// Whether the Mac should be kept from sleeping: a PC is connected and the setting is on, and
+    /// the Mac is not going to sleep anyway (nothing is held while it sleeps).
     pub fn wants_awake(&self) -> bool {
-        self.connected_pc().is_some() && self.cfg.lock().unwrap().stay_awake
+        self.connected_pc().is_some() && self.cfg.lock().unwrap().stay_awake && !expand_core::share::power::hub().is_asleep()
     }
 
     /// Whether the PC calling as `pc_id` may start the display now: the PC connected on the
@@ -1276,6 +1312,10 @@ impl AppState {
     /// up, or the sharing server cannot run), and only while nobody holds the display. A yes
     /// claims it until [`AppState::display_released`].
     pub fn may_start_display(&self, pc_id: &str) -> bool {
+        // A Mac asleep starts nothing, in a dark wake neither.
+        if expand_core::share::power::hub().is_asleep() {
+            return false;
+        }
         if self.connected_pc().is_some_and(|other| other != pc_id) {
             return false;
         }
@@ -1308,6 +1348,14 @@ impl AppState {
         let mut controls = self.controls.lock().unwrap();
         if controls.get(pc_id).is_some_and(|(n, _)| *n == seq) {
             controls.remove(pc_id);
+        }
+    }
+
+    /// Ends every PC's display connection (the Mac is going to sleep).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn kick_all_controls(&self) {
+        for (_, token) in self.controls.lock().unwrap().values() {
+            token.cancel();
         }
     }
 
@@ -1345,6 +1393,8 @@ impl AppState {
             MouseStatus::Connecting => "connecting",
             MouseStatus::Connected { .. } => "connected",
             MouseStatus::Lost(_) => "lost",
+            // The Mac went to sleep: not connected (tried again slowly, and at once when it wakes).
+            MouseStatus::Asleep => "off",
             MouseStatus::Ended(EndReason::ByMac) => "ended_by_mac",
             MouseStatus::Ended(EndReason::Busy { .. }) => "busy",
             MouseStatus::Ended(EndReason::Blocked) => "blocked",
@@ -1393,7 +1443,7 @@ impl AppState {
                 width: stream.width,
                 height: stream.height,
                 fps: stream.fps,
-                bitrate_mbps: stream.bitrate_kbps / 1000,
+                quality: stream.quality,
                 window_mode: match stream.window_mode {
                     WindowMode::Windowed => "windowed".to_string(),
                     WindowMode::Borderless => "borderless".to_string(),
@@ -1404,7 +1454,7 @@ impl AppState {
             mouse_sharing: cfg.mouse_sharing,
             mac_side: side_word(peer.map(|p| p.placement.side).unwrap_or(Side::Right)),
             mouse_state: match &mouse {
-                MouseStatus::Off => "off",
+                MouseStatus::Off | MouseStatus::Asleep => "off",
                 // Connected, but the PC's input cannot be replayed: the connection stands.
                 MouseStatus::Connected { problem: Some(_), .. } => "failed",
                 MouseStatus::Connecting | MouseStatus::Connected { .. } => "running",
@@ -1451,11 +1501,14 @@ impl AppState {
             start_display_on_connect: cfg.start_display_on_connect,
             ctrl_as_cmd: cfg.ctrl_as_cmd,
             reverse_scroll: cfg.reverse_scroll,
-            mac_sound: cfg.mac_sound,
+            share_sound: cfg.share_sound,
             peer_addresses: peer.map(|p| p.addresses.clone()).unwrap_or_default(),
             latency_ms,
             viewer_monitor: viewer_monitor_number(peer),
             display: self.display_size.lock().unwrap().clone(),
+            // A failed mirror is still named a mirror, so its Retry (the tile's, the display
+            // window's) starts a mirror again.
+            mirror: self.mirroring() || (state == "failed" && self.last_was_mirror()),
         }
     }
 }
@@ -1463,7 +1516,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use expand_core::config::{Config, StreamSettings, WindowMode};
+    use expand_core::config::{Config, Quality, StreamSettings, WindowMode};
     #[allow(unused_imports)] // only the PC's tests choose a side
     use expand_core::side::Side;
     use expand_core::mouse::MouseStatus;
@@ -1475,30 +1528,30 @@ mod tests {
         (AppState::new(Config::default_new(), path, None), dir)
     }
 
-    fn settings(width: u32, fps: u32, bitrate_kbps: u32) -> StreamSettings {
-        StreamSettings { width, height: 1080, fps, bitrate_kbps, window_mode: WindowMode::Borderless, monitor: None }
+    fn settings(width: u32, fps: u32, quality: Quality) -> StreamSettings {
+        StreamSettings { width, height: 1080, fps, quality, window_mode: WindowMode::Borderless, monitor: None }
     }
 
     #[test]
     fn connect_is_ignored_while_a_session_is_active() {
         let (a, _d) = app();
-        assert!(a.begin_session().is_some());
-        assert!(a.begin_session().is_none());
+        assert!(a.begin_session(false).is_some());
+        assert!(a.begin_session(false).is_none());
     }
 
     #[test]
     fn a_new_session_can_start_after_the_last_one_ended() {
         let (a, _d) = app();
-        a.begin_session().unwrap();
+        a.begin_session(false).unwrap();
         a.end_session();
-        assert!(a.begin_session().is_some());
+        assert!(a.begin_session(false).is_some());
     }
 
     #[test]
     fn cancel_session_cancels_the_active_token() {
         let (a, _d) = app();
         assert!(!a.cancel_session());
-        let token = a.begin_session().unwrap();
+        let token = a.begin_session(false).unwrap();
         assert!(a.cancel_session());
         assert!(token.is_cancelled());
     }
@@ -1508,29 +1561,29 @@ mod tests {
         let (a, _d) = app();
         a.set_peer_host("192.168.1.20").unwrap();
         a.state.send_replace(State::Connected);
-        a.save_settings(settings(1920, 60, 20000)).unwrap();
+        a.save_settings(settings(1920, 60, Quality::Balanced)).unwrap();
         a.state.send_replace(State::Connecting);
-        a.save_settings(settings(2560, 120, 50000)).unwrap();
-        assert_eq!(Config::load(&a.path).unwrap().current_peer().unwrap().stream, settings(2560, 120, 50000));
+        a.save_settings(settings(2560, 120, Quality::Best)).unwrap();
+        assert_eq!(Config::load(&a.path).unwrap().current_peer().unwrap().stream, settings(2560, 120, Quality::Best));
     }
 
     #[test]
     fn save_settings_persists_when_idle() {
         let (a, _d) = app();
         a.set_peer_host("192.168.1.20").unwrap();
-        a.save_settings(settings(1920, 60, 20000)).unwrap();
-        assert_eq!(Config::load(&a.path).unwrap().current_peer().unwrap().stream, settings(1920, 60, 20000));
+        a.save_settings(settings(1920, 60, Quality::Balanced)).unwrap();
+        assert_eq!(Config::load(&a.path).unwrap().current_peer().unwrap().stream, settings(1920, 60, Quality::Balanced));
         a.state.send_replace(State::Failed { part: "x".into(), reason: "y".into() });
-        a.save_settings(settings(2560, 120, 50000)).unwrap();
+        a.save_settings(settings(2560, 120, Quality::Best)).unwrap();
     }
 
     #[test]
     fn the_display_windows_mode_is_saved_alone_and_the_display_keeps_running() {
         let (a, _d) = app();
         a.set_peer_host("192.168.1.20").unwrap();
-        let windowed = StreamSettings { window_mode: WindowMode::Windowed, ..settings(1920, 60, 20000) };
+        let windowed = StreamSettings { window_mode: WindowMode::Windowed, ..settings(1920, 60, Quality::Balanced) };
         a.save_settings(windowed.clone()).unwrap();
-        let token = a.begin_session().unwrap();
+        let token = a.begin_session(false).unwrap();
         a.save_display_mode(WindowMode::Borderless, Some(2)).unwrap();
         let saved = || Config::load(&a.path).unwrap().current_peer().unwrap().stream.clone();
         assert_eq!(saved(), StreamSettings { window_mode: WindowMode::Borderless, monitor: Some(2), ..windowed.clone() });
@@ -1551,10 +1604,8 @@ mod tests {
     fn save_settings_rejects_values_out_of_range() {
         let (a, _d) = app();
         a.set_peer_host("192.168.1.20").unwrap();
-        assert!(a.save_settings(settings(100, 60, 20000)).is_err());
-        assert!(a.save_settings(settings(1920, 0, 20000)).is_err());
-        assert!(a.save_settings(settings(1920, 60, 500)).is_err());
-        assert!(a.save_settings(settings(1920, 60, 500_000)).is_err());
+        assert!(a.save_settings(settings(100, 60, Quality::Balanced)).is_err());
+        assert!(a.save_settings(settings(1920, 0, Quality::Balanced)).is_err());
     }
 
     fn paired_mac() -> Peer {
@@ -1604,7 +1655,7 @@ mod tests {
         })
         .unwrap();
         let other = a.add_peer_by_host("192.168.1.70").unwrap();
-        let display = a.begin_session().unwrap();
+        let display = a.begin_session(false).unwrap();
         assert!(a.change_mac_address("mac-1", "192.168.1.").await.is_err());
         assert!(a.change_mac_address("nobody", "192.168.1.60").await.is_err());
         assert!(a.change_mac_address("mac-1", "192.168.1.70").await.is_err());
@@ -1659,7 +1710,7 @@ mod tests {
     async fn reconnecting_leaves_a_running_display_alone() {
         let (a, _d) = app();
         paired(&a);
-        let display = a.begin_session().unwrap();
+        let display = a.begin_session(false).unwrap();
         a.set_want_connection(false);
         a.connect_to(None, None, 1).await.unwrap();
         assert!(!display.is_cancelled());
@@ -1717,8 +1768,12 @@ mod tests {
         assert_eq!(s.reason.as_deref(), Some("already running"));
         assert_eq!(s.peer_host.as_deref(), Some("192.168.1.50"));
         assert!(!s.paired);
-        assert_eq!((s.settings.width, s.settings.bitrate_mbps), (2560, 30));
+        assert_eq!((s.settings.width, s.settings.quality), (2560, Quality::High));
         assert_eq!(s.settings.window_mode, "windowed");
+        // The page reads the level as a lowercase word, and no bitrate at all.
+        let page = serde_json::to_value(&s.settings).unwrap();
+        assert_eq!(page["quality"], "high");
+        assert!(page.get("bitrate_mbps").is_none());
     }
 
     fn paired(a: &AppState) {
@@ -1865,6 +1920,8 @@ mod tests {
         assert_eq!(toggles(&a), vec![("mouse", "Mouse and keyboard", true, true), ("display", "Extended display", true, false)]);
         a.state.send_replace(State::Connected);
         assert_eq!(toggles(&a)[1], ("display", "Extended display", true, true));
+        let _mirror = a.begin_session(true).unwrap();
+        assert_eq!(toggles(&a)[1], ("display", "Mirror", true, true));
     }
 
     // Plan 2 final review, item 1: the link went `lost` while the stream kept running, and the
@@ -1896,6 +1953,50 @@ mod tests {
         assert_eq!(tray_text("connected", "failed"), "Expand: connected · mouse sharing not working");
     }
 
+    fn status_as(role: &'static str) -> StatusDto {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppState::new(Config::default_new(), dir.path().join("config.toml"), None);
+        let mut status = app.status();
+        status.role = role;
+        status
+    }
+
+    #[test]
+    fn pc_icon_is_active_while_the_display_or_the_mouse_runs() {
+        let mut s = status_as("client");
+        s.state = "disconnected";
+        s.mouse_state = "off";
+        assert!(!sharing_active(&s));
+        s.state = "failed";
+        s.mouse_state = "failed";
+        assert!(!sharing_active(&s));
+        s.state = "connecting";
+        assert!(sharing_active(&s));
+        s.state = "connected";
+        assert!(sharing_active(&s));
+        s.state = "disconnected";
+        s.mouse_state = "running";
+        assert!(sharing_active(&s));
+    }
+
+    #[test]
+    fn mac_icon_is_active_while_the_pc_uses_it() {
+        let mut s = status_as("host");
+        s.connection = "connected";
+        s.uses = None;
+        assert!(!sharing_active(&s));
+        s.uses = Some(UsesDto { mouse: false, clipboard: false, display: false });
+        assert!(!sharing_active(&s));
+        s.uses = Some(UsesDto { mouse: false, clipboard: true, display: false });
+        assert!(sharing_active(&s));
+        s.connection = "lost";
+        assert!(!sharing_active(&s));
+        // The PC's own fields mean nothing on the Mac.
+        s.state = "connected";
+        s.mouse_state = "running";
+        assert!(!sharing_active(&s));
+    }
+
     #[cfg(windows)]
     #[test]
     fn clipboard_and_language_are_on_by_default_and_reach_sharing() {
@@ -1911,6 +2012,41 @@ mod tests {
         let MouseRole::Pc(p) = a.mouse_role().unwrap();
         assert!(!p.toggles.clipboard && !p.toggles.language);
         assert!(!Config::load(&a.path).unwrap().clipboard_sharing);
+    }
+
+    // Mirror mode: "Mirror keeps everything, basically everything" but the mouse crossing the
+    // edge. The crossing is suspended while the mirror starts or runs, the saved setting and
+    // everything that hangs on it stay, and it comes back when the mirror ends however it ends.
+    #[cfg(windows)]
+    #[test]
+    fn a_mirror_suspends_the_crossing_and_keeps_the_saved_setting() {
+        use expand_core::mouse::MouseRole;
+        let (a, _d) = app();
+        paired(&a);
+        assert!(!a.status().mirror);
+        let _token = a.begin_session(true).unwrap();
+        assert!(a.status().mirror);
+        let MouseRole::Pc(p) = a.mouse_role().unwrap();
+        assert!(p.toggles.mirror && p.toggles.display);
+        assert!(p.toggles.mouse && p.toggles.clipboard && p.toggles.language && p.toggles.ctrl_as_cmd);
+        assert!(a.status().mouse_sharing);
+        assert!(Config::load(&a.path).unwrap().mouse_sharing, "the saved setting is not touched");
+        a.end_session();
+        assert!(!a.status().mirror);
+        let MouseRole::Pc(p) = a.mouse_role().unwrap();
+        assert!(!p.toggles.mirror && p.toggles.mouse);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_extended_display_lets_the_pointer_cross() {
+        use expand_core::mouse::MouseRole;
+        let (a, _d) = app();
+        paired(&a);
+        let _token = a.begin_session(false).unwrap();
+        assert!(!a.status().mirror);
+        let MouseRole::Pc(p) = a.mouse_role().unwrap();
+        assert!(!p.toggles.mirror && p.toggles.display);
     }
 
     #[cfg(windows)]
@@ -1946,17 +2082,17 @@ mod tests {
         a.set_reverse_scroll(true).unwrap();
     }
 
-    /// Mac sound is on by default, is saved, and is what the next display starts with, as is
+    /// Share sound is on by default, is saved, and is what the next display starts with, as is
     /// Reverse scrolling.
     #[test]
-    fn mac_sound_is_on_by_default_and_reaches_the_next_display() {
+    fn sharing_sound_is_on_by_default_and_reaches_the_next_display() {
         use expand_core::moonlight::Prefs;
         let (a, _d) = app();
-        assert!(a.status().mac_sound);
+        assert!(a.status().share_sound);
         assert_eq!(a.stream_prefs(), Prefs { reverse_scroll: true, sound_here: true });
-        a.set_mac_sound(false).unwrap();
-        assert!(!a.status().mac_sound);
-        assert!(!Config::load(&a.path).unwrap().mac_sound);
+        a.set_share_sound(false).unwrap();
+        assert!(!a.status().share_sound);
+        assert!(!Config::load(&a.path).unwrap().share_sound);
         a.set_reverse_scroll(false).unwrap();
         assert_eq!(a.stream_prefs(), Prefs { reverse_scroll: false, sound_here: false });
     }
@@ -2048,7 +2184,7 @@ mod tests {
     #[test]
     fn a_display_that_ended_by_itself_comes_back_with_the_connection() {
         let (a, _d) = app();
-        let _token = a.begin_session().unwrap();
+        let _token = a.begin_session(false).unwrap();
         a.set_mouse_status(lost());
         a.end_session();
         assert_eq!(a.display_ended(false, &lost()), Comeback::WhenConnected);
@@ -2057,12 +2193,40 @@ mod tests {
         assert!(!a.resumes_display_now(false, &connected()), "once");
     }
 
+    /// The Mac's goodbye as it goes to sleep, under a running display, counts as the connection
+    /// dropping: back before the stream noticed, the display starts again at once.
+    #[test]
+    fn a_display_the_macs_sleep_ended_comes_back_after_the_drop_that_beat_it() {
+        let (a, _d) = app();
+        let _token = a.begin_session(false).unwrap();
+        a.set_mouse_status(MouseStatus::Asleep);
+        a.set_mouse_status(connected());
+        a.end_session();
+        assert_eq!(a.display_ended(false, &connected()), Comeback::Now);
+    }
+
+    /// The Mac asleep shows as not connected: no spinner, no failure, the Connect button.
+    #[test]
+    fn a_mac_asleep_shows_as_not_connected_and_keeps_the_connection_wanted() {
+        let (a, _d) = app();
+        paired(&a);
+        let _token = a.begin_session(false).unwrap();
+        a.set_mouse_status(MouseStatus::Asleep);
+        let s = a.status();
+        assert_eq!((s.connection, s.mouse_state, s.mouse_reason.as_deref()), ("off", "off", None));
+        assert!(a.want_connection(), "it comes back by itself");
+        a.end_session();
+        assert_eq!(a.display_ended(false, &MouseStatus::Asleep), Comeback::WhenConnected);
+        assert!(!a.resumes_display_now(false, &MouseStatus::Asleep), "not while the Mac sleeps");
+        assert!(a.resumes_display_now(false, &connected()));
+    }
+
     /// The connection dropped and came back before the stream noticed: the display starts again
     /// at once.
     #[test]
     fn a_display_that_ended_after_the_connection_came_back_starts_again_at_once() {
         let (a, _d) = app();
-        let _token = a.begin_session().unwrap();
+        let _token = a.begin_session(false).unwrap();
         a.set_mouse_status(lost());
         a.set_mouse_status(connected());
         a.end_session();
@@ -2074,13 +2238,13 @@ mod tests {
     #[test]
     fn a_display_stopped_or_failing_on_a_steady_connection_does_not_come_back() {
         let (a, _d) = app();
-        let _token = a.begin_session().unwrap();
+        let _token = a.begin_session(false).unwrap();
         a.set_mouse_status(lost());
         a.end_session();
         assert_eq!(a.display_ended(true, &lost()), Comeback::No);
         assert!(!a.resumes_display_now(false, &connected()));
 
-        let _token = a.begin_session().unwrap();
+        let _token = a.begin_session(false).unwrap();
         a.set_mouse_status(connected());
         a.end_session();
         assert_eq!(a.display_ended(false, &connected()), Comeback::No);
@@ -2091,7 +2255,7 @@ mod tests {
     #[test]
     fn a_display_waiting_to_come_back_is_called_off_and_needs_the_connection_to_return() {
         let (a, _d) = app();
-        let _token = a.begin_session().unwrap();
+        let _token = a.begin_session(false).unwrap();
         a.set_mouse_status(lost());
         a.end_session();
         assert_eq!(a.display_ended(false, &lost()), Comeback::WhenConnected);
@@ -2100,10 +2264,27 @@ mod tests {
         assert!(!a.resumes_display_now(false, &connected()));
     }
 
+    /// A mirror that ended by itself comes back a mirror; the extended display comes back
+    /// extended.
+    #[test]
+    fn a_display_comes_back_in_the_mode_it_was_in() {
+        let (a, _d) = app();
+        assert!(!a.last_was_mirror());
+        let _token = a.begin_session(true).unwrap();
+        a.set_mouse_status(lost());
+        a.end_session();
+        assert!(!a.mirroring(), "nothing runs");
+        assert_eq!(a.display_ended(false, &lost()), Comeback::WhenConnected);
+        assert!(a.resumes_display_now(false, &connected()));
+        assert!(a.last_was_mirror());
+        let _token = a.begin_session(false).unwrap();
+        a.end_session();
+        assert!(!a.last_was_mirror());
+    }
+
     #[test]
     fn the_display_does_not_start_when_off_or_already_running() {
         let (a, _d) = app();
-        a.set_start_display_on_connect(false).unwrap();
         a.ask_connect(true);
         assert_eq!(starts(&a, &[connected()]), [false], "the option is off");
         assert!(!starts_display_on_connect(true, &connected(), true, true), "a display runs already");
@@ -2111,12 +2292,14 @@ mod tests {
     }
 
     #[test]
-    fn starting_the_display_on_connect_is_on_by_default_and_saved() {
+    /// Off unless the user turns it on (the owner, round 5: connecting to the network must never
+    /// open a window by itself).
+    fn starting_the_display_on_connect_is_off_by_default_and_saved() {
         let (a, _d) = app();
-        assert!(a.status().start_display_on_connect);
-        a.set_start_display_on_connect(false).unwrap();
         assert!(!a.status().start_display_on_connect);
-        assert!(!Config::load(&a.path).unwrap().start_display_on_connect);
+        a.set_start_display_on_connect(true).unwrap();
+        assert!(a.status().start_display_on_connect);
+        assert!(Config::load(&a.path).unwrap().start_display_on_connect);
     }
 
     // The connection to the Mac stays up whatever is shared; mouse off stops everything on it.
@@ -2320,7 +2503,7 @@ sharing_paused = true
         let (a, _d) = app();
         a.set_peer_host("192.168.1.20").unwrap();
         assert_eq!(a.status().settings.monitor, None);
-        a.save_settings(StreamSettings { monitor: Some(2), ..settings(1920, 60, 20000) }).unwrap();
+        a.save_settings(StreamSettings { monitor: Some(2), ..settings(1920, 60, Quality::Balanced) }).unwrap();
         assert_eq!(a.status().settings.monitor, Some(2));
     }
 
@@ -2565,7 +2748,7 @@ sharing_paused = true
         // Connected to another Mac, with its display running.
         pc.replace_peer("a", mac_at("a", "192.168.1.20", &token('a'))).unwrap();
         pc.make_current("a").unwrap();
-        let display = pc.begin_session().unwrap();
+        let display = pc.begin_session(false).unwrap();
         let key = pc.add_peer_by_host("127.0.0.1").unwrap();
 
         // A wrong code: nothing switches, the display goes on.
@@ -3031,7 +3214,7 @@ sharing_paused = true
 
     #[async_trait::async_trait]
     impl expand_core::session::HostEngines for FakeEngines {
-        async fn start(&mut self, _w: u32, _h: u32, _fps: u32) -> Result<(), expand_core::sunshine::EngineError> {
+        async fn start(&mut self, _w: u32, _h: u32, _fps: u32, _mirror: bool) -> Result<(), expand_core::sunshine::EngineError> {
             if self.fail { Err(expand_core::sunshine::EngineError::NotInstalled("Sunshine")) } else { Ok(()) }
         }
         async fn submit_pin(&mut self, _p: &str, _c: &str) -> Result<bool, expand_core::sunshine::EngineError> {
@@ -3049,15 +3232,15 @@ sharing_paused = true
         let (a, _d) = app();
         let mut e = SizeTracking { inner: FakeEngines { fail: false }, state: &a };
         assert_eq!(a.status().display, None);
-        e.start(2560, 1440, 60).await.unwrap();
+        e.start(2560, 1440, 60, false).await.unwrap();
         assert_eq!(a.status().display, Some(DisplayDto { width: 2560, height: 1440, fps: 60 }));
         e.stop().await;
         assert_eq!(a.status().display, None);
-        e.start(1920, 1080, 30).await.unwrap();
+        e.start(1920, 1080, 30, false).await.unwrap();
         e.exited().await;
         assert_eq!(a.status().display, None);
         let mut f = SizeTracking { inner: FakeEngines { fail: true }, state: &a };
-        assert!(f.start(1920, 1080, 30).await.is_err());
+        assert!(f.start(1920, 1080, 30, false).await.is_err());
         assert_eq!(a.status().display, None);
     }
 }

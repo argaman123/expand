@@ -632,7 +632,7 @@ mod mac {
             }
         }
 
-        async fn bring_up(&mut self, width: u32, height: u32, fps: u32, toward_pc: Side) -> Result<(), EngineError> {
+        async fn bring_up(&mut self, width: u32, height: u32, fps: u32, mirror: bool, toward_pc: Side) -> Result<(), EngineError> {
             self.pin_attempts = 0;
             let exe = sunshine::find_exe().ok_or(EngineError::NotInstalled("Sunshine"))?;
             tokio::fs::create_dir_all(&self.data_dir).await.map_err(EngineError::Io)?;
@@ -641,16 +641,27 @@ mod mac {
                 return Err(EngineError::AlreadyRunning("Sunshine"));
             }
 
-            // Exactly the size the PC asked for; its ID is new every time.
-            let display = self.display.insert(macdisplay::create_virtual(width, height, fps).await?).id;
-            // Beside the MacBook, on the PC's side. A display that stays put still works; only
-            // dragging across suffers, so this never fails.
-            if let Err(e) = macdisplay::place_virtual(display, toward_pc) {
-                eprintln!("expand: {e}");
-            }
+            // Mirror mode streams the MacBook's own screen while it is up (nothing to make or
+            // place); otherwise a virtual display, exactly the size the PC asked for (its ID is new
+            // every time): beside the MacBook, or with the lid closed the Mac's only screen.
+            let builtin = if mirror { macdisplay::builtin_screen() } else { None };
+            let streamed = match builtin {
+                Some(screen) => screen,
+                None => {
+                    let display = self.display.insert(macdisplay::create_virtual(width, height, fps).await?).id;
+                    if !mirror {
+                        if let Err(e) = macdisplay::place_virtual(display, toward_pc) {
+                            // Beside the MacBook, on the PC's side. A display that stays put still
+                            // works; only dragging across suffers, so this never fails.
+                            eprintln!("expand: {e}");
+                        }
+                    }
+                    display
+                }
+            };
 
             let conf = sunshine::conf_path(&self.data_dir);
-            tokio::fs::write(&conf, sunshine::conf_text(&display.to_string(), &self.data_dir))
+            tokio::fs::write(&conf, sunshine::conf_text(&streamed.to_string(), &self.data_dir))
                 .await
                 .map_err(EngineError::Io)?;
             sunshine::set_credentials(&exe, &conf, &self.user, &self.pass).await?;
@@ -665,9 +676,9 @@ mod mac {
 
     #[async_trait]
     impl HostEngines for RealHostEngines {
-        async fn start(&mut self, width: u32, height: u32, fps: u32) -> Result<(), EngineError> {
+        async fn start(&mut self, width: u32, height: u32, fps: u32, mirror: bool) -> Result<(), EngineError> {
             let toward_pc = (self.toward_pc)();
-            let result = self.bring_up(width, height, fps, toward_pc).await;
+            let result = self.bring_up(width, height, fps, mirror, toward_pc).await;
             if result.is_err() {
                 self.stop().await;
             }

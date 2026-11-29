@@ -40,6 +40,28 @@ pub async fn ask_to_connect(addrs: &[IpAddr], my_id: &str, token: &str) -> io::R
     ask_at(&addrs, my_id, token).await
 }
 
+/// [`ask_to_connect`], asked again every `every` while nobody answers, `tries` times at most: a
+/// Mac that has just woken is not back on the network at once (its Wi-Fi takes a few seconds).
+/// Stops at the first answer, a yes or a no.
+pub async fn keep_asking(addrs: &[IpAddr], my_id: &str, token: &str, tries: u32, every: Duration) -> io::Result<bool> {
+    let addrs: Vec<SocketAddr> = addrs.iter().map(|ip| SocketAddr::new(*ip, REQUEST_PORT)).collect();
+    keep_asking_at(&addrs, my_id, token, tries, every).await
+}
+
+async fn keep_asking_at(addrs: &[SocketAddr], my_id: &str, token: &str, tries: u32, every: Duration) -> io::Result<bool> {
+    let mut last = io::Error::new(io::ErrorKind::NotConnected, "the PC is not reachable");
+    for n in 0..tries.max(1) {
+        if n > 0 {
+            tokio::time::sleep(every).await;
+        }
+        match ask_at(addrs, my_id, token).await {
+            Ok(answer) => return Ok(answer),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 async fn ask_at(addrs: &[SocketAddr], my_id: &str, token: &str) -> io::Result<bool> {
     let Some((stream, _)) = super::client::first_reachable(addrs, WAIT).await else {
         return Err(io::Error::new(io::ErrorKind::NotConnected, "the PC is not reachable"));
@@ -149,6 +171,46 @@ mod tests {
         let (addr, mut asked) = pc().await;
         assert!(ask_at(&[addr], "mac-1", TOKEN).await.unwrap());
         assert_eq!(asked.recv().await.as_deref(), Some("mac-1"));
+    }
+
+    // Owner 2026-11-29: the Mac, awake again, asks the PC back while its network is still coming
+    // up; it keeps asking until the PC answers.
+    #[tokio::test]
+    async fn asking_again_reaches_a_pc_that_answers_only_later() {
+        // A port nobody listens on yet.
+        let addr = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap()
+        };
+        let (tx, mut asked) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let listener = TcpListener::bind(addr).await.unwrap();
+            let known = |id: &str| (id == "mac-1").then(|| TOKEN.to_string());
+            let _ = serve_on(listener, known, move |id| {
+                let _ = tx.send(id);
+            })
+            .await;
+        });
+        let answer = tokio::time::timeout(Duration::from_secs(20), keep_asking_at(&[addr], "mac-1", TOKEN, 40, Duration::from_millis(100)))
+            .await
+            .expect("answered in time");
+        assert!(answer.unwrap());
+        assert_eq!(asked.recv().await.as_deref(), Some("mac-1"));
+    }
+
+    #[tokio::test]
+    async fn asking_gives_up_after_its_tries_and_stops_at_a_no() {
+        let addr = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap()
+        };
+        assert!(keep_asking_at(&[addr], "mac-1", TOKEN, 2, Duration::from_millis(10)).await.is_err());
+        let (pc, mut asked) = pc().await;
+        let other = "b2".repeat(32);
+        let no = tokio::time::timeout(Duration::from_secs(10), keep_asking_at(&[pc], "mac-1", &other, 5, Duration::from_secs(60))).await;
+        assert!(!no.expect("a no ends it at once").unwrap());
+        assert!(asked.try_recv().is_err());
     }
 
     #[tokio::test]

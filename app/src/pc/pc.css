@@ -115,7 +115,11 @@ html:has(.ex-win.mica), html:has(.ex-win.mica) body { background: transparent; }
   background: radial-gradient(circle at 0 0, transparent 7.5px, #1a1a1c 8px) left bottom / 8px 8px no-repeat,
     radial-gradient(circle at 100% 0, transparent 7.5px, #1a1a1c 8px) right bottom / 8px 8px no-repeat; }
 .ex-foot { border-radius: 3px 3px 2px 2px; background: linear-gradient(#222225 0, #1a1a1c 35%, #121213); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
-.ex-bezel { padding: 4px; border-radius: 6px; background: #111113; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+/* Each screen is on, so it sheds a little light on the wall round it (round 8, the owner: "they
+   are on and shine light"): faint, wide and even, in the blue-violet between its picture's colours
+   (round 8, the owner: the steps showed; one even shadow, fainter, under the window's grain). */
+.ex-bezel { padding: 4px; border-radius: 6px; background: #111113;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08), 0 0 48px -2px rgb(112 120 250 / .07); }
 .ex-scr { position: relative; width: 100%; height: 100%; border-radius: 2px; overflow: hidden; background: #26272b; }
 /* The monitors' screens: a dim wash in the brand's colours, blue light from the top left, a
    little violet toward the bottom right. Dark enough to read as screens that are on but quiet.
@@ -123,20 +127,18 @@ html:has(.ex-win.mica), html:has(.ex-win.mica) body { background: transparent; }
    that screen shows its own part. */
 .ex-wall { position: absolute; inset: -4px; overflow: hidden; }
 .ex-wall-pic { position: absolute; overflow: hidden; background: var(--ex-wall-base); }
-/* The picture (round 3, the owner's pick: a smooth aurora): an even field of the brand's colours,
-   no hot spots, no dark holes, drifting and turning a few degrees, there and back over 90 s. A
-   transform on a layer of its own (composited); it holds still while the window is hidden or not
-   focused (html[data-still], PcApp.tsx) and with reduced motion. */
-.ex-wall-pic::before { content: ""; position: absolute; inset: -25%; will-change: transform;
-  background:
-    radial-gradient(130% 110% at 12% 18%, rgb(var(--ex-rgb-wall-a) / .2), transparent 78%),
-    radial-gradient(130% 110% at 88% 84%, rgb(var(--ex-rgb-wall-b) / .22), transparent 78%),
-    var(--ex-wall-sky);
-  animation: ex-wall-drift 90s ease-in-out infinite alternate; }
-html[data-still] .ex-wall-pic::before { animation-play-state: paused; }
-@keyframes ex-wall-drift {
-  from { transform: translate(-3%, 2%) rotate(-4deg) scale(1); }
-  to { transform: translate(3%, -2%) rotate(5deg) scale(1.08); } }
+/* The picture (Wall.tsx; round 6, the owner's pick J "Bloom"): soft round areas of colour over the
+   base, each swelling and shrinking on its own. Transforms only, each area a layer of its own
+   (composited); they hold still while the window is hidden or not focused (html[data-still],
+   PcApp.tsx) and with reduced motion. */
+.ex-wall-pic.light { inset: 0; background: var(--ex-macwall-base); }
+.ex-bloom { position: absolute; aspect-ratio: 1.1; border-radius: 50%; will-change: transform; transform: translate(-50%, -50%) scale(var(--s0));
+  background: radial-gradient(closest-side, rgb(var(--c) / var(--a)), rgb(var(--c) / calc(var(--a) * .7)) 30%, rgb(var(--c) / calc(var(--a) * .3)) 62%, rgb(var(--c) / 0));
+  animation: ex-bloom 17s ease-in-out infinite alternate; }
+html[data-still] .ex-bloom { animation-play-state: paused; }
+@keyframes ex-bloom {
+  from { transform: translate(-50%, -50%) scale(var(--s0)); }
+  to { transform: translate(-50%, -50%) scale(var(--s1)); } }
 .ex-num { position: absolute; left: 10px; top: 10px; z-index: 2; width: 18px; height: 18px; border-radius: 9px; display: grid; place-items: center;
   font-size: 11px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; background: rgba(255, 255, 255, .1); color: rgba(255, 255, 255, .78); }
 .ex-num.sel { background: var(--colorBrandBackground); color: #fff; }
@@ -164,26 +166,30 @@ html[data-still] .ex-wall-pic::before { animation-play-state: paused; }
 .ex-showhere:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: -2px; } /* inside: the screen clips */
 .ex-slot { border-radius: 6px; border: 1.5px dashed rgba(255, 255, 255, .28); opacity: 0; pointer-events: none; }
 .ex-slot.visible { opacity: 1; }
-/* The crossing edge (the owner's pick, round 3): light along the whole edge, a bright soft band
-   right at the monitor's edge falling off outward, toward the Mac's side only; no crisp line and
-   nothing back over the screen. The element is the edge's 3px inside the bezel; the band and the
-   glow start at the monitor's outer edge. The glow's blur is cut at that edge by its mask. */
-.ex-edge { z-index: 2; opacity: 0; pointer-events: none; transition: opacity .2s; --along: linear-gradient(180deg, transparent, var(--ex-start) 3%, var(--ex-mid) 55%, var(--ex-end) 97%, transparent); }
-.ex-edge.across { --along: linear-gradient(90deg, transparent, var(--ex-start) 3%, var(--ex-mid) 55%, var(--ex-end) 97%, transparent); }
-.ex-edge::before, .ex-edge::after { content: ""; position: absolute; top: 0; bottom: 0; background: var(--along); }
-/* The band: bright, soft, at the edge. */
-.ex-edge::before { left: 100%; width: 4px; filter: blur(1.5px); }
-/* The glow: falling off over about 40px. */
-.ex-edge::after { left: 100%; width: 42px; filter: blur(5px); opacity: .9;
-  -webkit-mask-image: linear-gradient(90deg, #000, rgb(0 0 0 / .55) 22%, rgb(0 0 0 / .18) 55%, transparent);
-  mask-image: linear-gradient(90deg, #000, rgb(0 0 0 / .55) 22%, rgb(0 0 0 / .18) 55%, transparent); }
-.ex-edge.left::before, .ex-edge.left::after { left: auto; right: 100%; }
-.ex-edge.left::after { -webkit-mask-image: linear-gradient(270deg, #000, rgb(0 0 0 / .55) 22%, rgb(0 0 0 / .18) 55%, transparent);
-  mask-image: linear-gradient(270deg, #000, rgb(0 0 0 / .55) 22%, rgb(0 0 0 / .18) 55%, transparent); }
-.ex-edge.across::before, .ex-edge.across::after { left: 0; right: 0; top: 100%; bottom: auto; width: auto; }
-.ex-edge.across::before { height: 4px; }
-.ex-edge.across::after { height: 42px; -webkit-mask-image: linear-gradient(180deg, #000, rgb(0 0 0 / .55) 22%, rgb(0 0 0 / .18) 55%, transparent);
-  mask-image: linear-gradient(180deg, #000, rgb(0 0 0 / .55) 22%, rgb(0 0 0 / .18) 55%, transparent); }
+/* The crossing edge (round 7, the owner: the glow felt blurry; "it should feel like it's on
+   purpose"): a crisp line of the brand's gradient right on the monitor's outer edge, and a clean
+   wash of the same colours falling off outward over about 56px, toward the Mac's side only. No
+   blur anywhere: the wash's falloff and its ends are drawn as gradients (masks), so it has no
+   outline to make out and nothing smeared. The element is the edge's 3px inside the bezel. */
+.ex-edge { z-index: 2; opacity: 0; pointer-events: none; transition: opacity .2s;
+  --along: linear-gradient(180deg, transparent, var(--ex-start) 10%, var(--ex-mid) 55%, var(--ex-end) 90%, transparent);
+  --fall: linear-gradient(90deg, #000, rgb(0 0 0 / .72) 7%, rgb(0 0 0 / .5) 16%, rgb(0 0 0 / .33) 28%, rgb(0 0 0 / .2) 42%, rgb(0 0 0 / .1) 58%, rgb(0 0 0 / .04) 74%, transparent 92%); --ends: linear-gradient(180deg, transparent, #000 14%, #000 86%, transparent); }
+.ex-edge.left { --fall: linear-gradient(270deg, #000, rgb(0 0 0 / .72) 7%, rgb(0 0 0 / .5) 16%, rgb(0 0 0 / .33) 28%, rgb(0 0 0 / .2) 42%, rgb(0 0 0 / .1) 58%, rgb(0 0 0 / .04) 74%, transparent 92%); }
+.ex-edge.across { --along: linear-gradient(90deg, transparent, var(--ex-start) 10%, var(--ex-mid) 55%, var(--ex-end) 90%, transparent);
+  --fall: linear-gradient(180deg, #000, rgb(0 0 0 / .72) 7%, rgb(0 0 0 / .5) 16%, rgb(0 0 0 / .33) 28%, rgb(0 0 0 / .2) 42%, rgb(0 0 0 / .1) 58%, rgb(0 0 0 / .04) 74%, transparent 92%); --ends: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); }
+.ex-edge::before, .ex-edge > i { content: ""; position: absolute; top: 0; bottom: 0; left: 100%; }
+/* The line. */
+.ex-edge::before { width: 2px; background: var(--along); }
+/* The wash: the falloff outward, and its two ends fading along the edge, both at once. One mask
+   on the wash's box (its ends) and one on its fill inside it (the falloff), the one inside the
+   other: two masks composited on one element (mask-composite) drew a lit 1px column at the wash's
+   outer edge at 125%–175% scaling, a thin line above the MacBook (round 8, the owner). */
+.ex-edge > i { width: 56px; opacity: .7; -webkit-mask-image: var(--ends); mask-image: var(--ends); }
+.ex-edge > i::after { content: ""; position: absolute; inset: 0; background: var(--along); -webkit-mask-image: var(--fall); mask-image: var(--fall); }
+.ex-edge.left::before, .ex-edge.left > i { left: auto; right: 100%; }
+.ex-edge.across::before, .ex-edge.across > i { left: 0; right: 0; top: 100%; bottom: auto; width: auto; }
+.ex-edge.across::before { height: 2px; }
+.ex-edge.across > i { height: 56px; }
 .ex-edge.on { opacity: 1; transition-delay: .35s; } /* after the arrangement has glided into place */
 /* The Mac's light (Desk.tsx): only in through the window's side toward the Mac (round 4, the
    owner: no spot of light at the edge on the desk too). On while connected, dimmer while
@@ -193,20 +199,31 @@ html[data-still] .ex-wall-pic::before { animation-play-state: paused; }
 /* The light in through the window's own side, from where the Mac is: at --ex-along on that side,
    as strong as --ex-heat. The whole window's layer; the glow fades out inside it. */
 .ex-heat { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; opacity: 0; transition: opacity 1.6s ease; }
-.ex-heat-light { position: absolute; right: 0; top: var(--ex-along, 50%); width: 200vmin; height: 250vmin; transform: translate(50%, -50%);
-  background: radial-gradient(closest-side, rgb(var(--ex-rgb-core) / .3), rgb(var(--ex-rgb-wash) / .17) 35%, rgb(var(--ex-rgb-wash-out) / .08) 68%, transparent);
-  opacity: calc(.04 + .96 * var(--ex-heat, 0)); transition: opacity .15s linear, top .15s linear, left .15s linear; }
-.ex-heat.left .ex-heat-light { right: auto; left: 0; transform: translate(-50%, -50%); }
-.ex-heat.bottom .ex-heat-light { top: auto; right: auto; bottom: 0; left: var(--ex-along, 50%); width: 250vmin; height: 200vmin; transform: translate(-50%, 50%); }
-/* A still grain of a few levels over the light: it breaks the 8-bit steps of its long, faint
-   falloff, which otherwise show as rings (live check, 2026-11-24). Masked by the light's own shape,
-   so it is there only where the light is and fades out with it (no edge, no texture on the plain
-   window); painted once, never animated. */
-.ex-win { --ex-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .2 0 0 0 -.08'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)'/%3E%3C/svg%3E"); }
-.ex-heat-light::after { content: ""; position: absolute; inset: 0; background-image: var(--ex-grain); background-size: 128px 128px; }
-.ex-heat-light::after {
-  -webkit-mask-image: radial-gradient(closest-side, #000, rgb(0 0 0 / .55) 35%, rgb(0 0 0 / .25) 68%, transparent);
-  mask-image: radial-gradient(closest-side, #000, rgb(0 0 0 / .55) 35%, rgb(0 0 0 / .25) 68%, transparent); }
+/* Its middle is at the display's very end, --ex-gap beyond the window's side (0 when the window
+   touches the edge), so it always comes from there, not from the window's own side.
+   Sized by the window, not a fixed spot (round 8, the owner: too harsh and too far right, "it
+   doesn't affect most of the app… a weird light in the right center"): it reaches 1.2 window
+   widths in from its middle, so the whole window is lit from that side and it is still about
+   three fifths as strong halfway across, and it is two window heights tall each way, so the side
+   it comes in from is lit nearly evenly from top to bottom. */
+.ex-heat-light { position: absolute; right: calc(-1 * var(--ex-gap, 0px)); top: var(--ex-along, 50%); width: 240%; height: 400%; transform: translate(50%, -50%);
+  /* One colour falling off as a smoothstep (round 7, the owner: no small circle where it starts,
+     no end to see): flat where it starts, beyond the window's side, and flat again where it ends,
+     with an even, gentle fall between and no change of slope to make out. */
+  background: radial-gradient(closest-side, rgb(var(--ex-rgb-wash) / 0.1600) 0%, rgb(var(--ex-rgb-wash) / 0.1588) 5%, rgb(var(--ex-rgb-wash) / 0.1555) 10%, rgb(var(--ex-rgb-wash) / 0.1503) 15%, rgb(var(--ex-rgb-wash) / 0.1434) 20%, rgb(var(--ex-rgb-wash) / 0.1350) 25%, rgb(var(--ex-rgb-wash) / 0.1254) 30%, rgb(var(--ex-rgb-wash) / 0.1149) 35%, rgb(var(--ex-rgb-wash) / 0.1037) 40%, rgb(var(--ex-rgb-wash) / 0.0920) 45%, rgb(var(--ex-rgb-wash) / 0.0800) 50%, rgb(var(--ex-rgb-wash) / 0.0680) 55%, rgb(var(--ex-rgb-wash) / 0.0563) 60%, rgb(var(--ex-rgb-wash) / 0.0451) 65%, rgb(var(--ex-rgb-wash) / 0.0346) 70%, rgb(var(--ex-rgb-wash) / 0.0250) 75%, rgb(var(--ex-rgb-wash) / 0.0166) 80%, rgb(var(--ex-rgb-wash) / 0.0097) 85%, rgb(var(--ex-rgb-wash) / 0.0045) 90%, rgb(var(--ex-rgb-wash) / 0.0012) 95%, rgb(var(--ex-rgb-wash) / 0.0000) 100%);
+  opacity: calc(.04 + .96 * var(--ex-heat, 0)); transition: opacity .15s linear, top .15s linear, left .15s linear, right .15s linear, bottom .15s linear; }
+.ex-heat.left .ex-heat-light { right: auto; left: calc(-1 * var(--ex-gap, 0px)); transform: translate(-50%, -50%); }
+/* From below: 1.2 window heights up, two window widths each way. */
+.ex-heat.bottom .ex-heat-light { top: auto; right: auto; bottom: calc(-1 * var(--ex-gap, 0px)); left: var(--ex-along, 50%); width: 400%; height: 240%; transform: translate(-50%, 50%); }
+/* A still, fine grain of a level or two over the whole window, last of all (round 8, the owner:
+   "you can clearly see the lines where it changes"): the window's light, the screens' light on the
+   wall and the screens' own pictures are long, faint gradients, and 8-bit colour draws them as
+   steps that read as rings. The grain breaks every step up, whatever drew it. It is too faint to
+   see as a texture (a level or two of 255 on the dark window, less on the bright screens), sits
+   under the title bar and the settings drawer, takes no clicks, and is painted once, never
+   animated. */
+.ex-win::after { content: ""; position: absolute; inset: 0; z-index: 9; pointer-events: none; background-size: 128px 128px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .06 0 0 0 -.018'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)'/%3E%3C/svg%3E"); }
 .ex-stage:not(.ex-still) :is(.ex-world, .ex-floor, .ex-neck, .ex-foot, .ex-bezel, .ex-mac:not(.dragging)) { transition: transform .4s var(--ex-ease); }
 .ex-stage:not(.ex-still) .ex-slot { transition: opacity .2s, transform .4s var(--ex-ease); }
 
@@ -217,15 +234,43 @@ html[data-still] .ex-wall-pic::before { animation-play-state: paused; }
 .ex-mac.dragging { cursor: grabbing; }
 .ex-mac-body { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; transition: transform .15s; }
 .ex-mac.dragging .ex-mac-body { transform: scale(1.04); }
-.ex-lid { width: 94%; flex: 0 0 93%; box-sizing: border-box; padding: 1.7% 1.7% 1.3%; border-radius: 5px 5px 0 0; background: #0e0e10; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+/* Its screen's light on the wall too, in its pastel (none once the lid is shut). */
+.ex-lid { width: 94%; flex: 0 0 93%; box-sizing: border-box; padding: 1.7% 1.7% 1.3%; border-radius: 5px 5px 0 0; background: #0e0e10;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), 0 -2px 36px -2px rgb(176 186 255 / .08); }
 .ex-lid-scr { position: relative; height: 100%; border-radius: 1px; overflow: hidden; background: var(--ex-macwall); box-shadow: inset 0 3px 0 rgba(255, 255, 255, .55); }
-.ex-lid-scr i { position: absolute; left: 50%; top: 0; width: 9%; height: 4.5%; transform: translateX(-50%); border-radius: 0 0 2px 2px; background: #0e0e10; }
-.ex-deck { display: none; }
-/* The base (round 4, the owner's pick A): flat graphite, a lit top edge, and the thumb notch for
-   opening the lid in the middle of its front. */
-.ex-lip { position: relative; width: 100%; flex: 0 0 7%; min-height: 3px; border-radius: 0 0 4px 4px; background: #2b2c30;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16); clip-path: polygon(3% 0, 97% 0, 100% 100%, 0 100%); }
-.ex-lip i { position: absolute; left: 50%; top: 0; width: 13%; height: 45%; transform: translateX(-50%); border-radius: 0 0 6px 6px; background: #1a1b1e; }
+.ex-lid-scr > i { position: absolute; left: 50%; top: 0; width: 9%; height: 4.5%; transform: translateX(-50%); border-radius: 0 0 2px 2px; background: #0e0e10; }
+/* Mirror (round 6; round 8, the owner: the closed state looked awful): the lid comes down onto
+   the base as the front of a closing MacBook looks, its screen going dark on the way and its foot
+   settling onto the base's top face as it folds toward the hinge; then it is one thin slab, the
+   closed lid flush on the base, the thumb notch at the seam. About half a second; it opens again
+   when the Mirror ends. */
+.ex-lid { transform-origin: 50% 100%; transition: transform .46s cubic-bezier(.5, 0, .3, 1), box-shadow .3s; }
+/* Down by the top face's height (3 of the lid's 93) and as thin as the slab (5 of 93): flush under
+   the slab, which takes its place as it lands. Its light goes as its screen does. */
+.ex-mac.closed .ex-lid { transform: translateY(3.226%) scaleY(.054); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), 0 -2px 36px -2px rgb(176 186 255 / 0); }
+.ex-lid-scr::after { content: ""; position: absolute; inset: 0; z-index: 1; background: #050507; opacity: 0; transition: opacity .3s .12s; }
+.ex-mac.closed .ex-lid-scr::after { opacity: 1; transition: opacity .38s ease-in; }
+/* Once shut, the screen's picture rests (opening, it is back at once). */
+.ex-mac.closed .ex-lid-scr .ex-wall-pic { visibility: hidden; transition: visibility 0s .46s; }
+.ex-mac.closed { cursor: default; }
+/* The closed MacBook: the lid's back, as wide as the base and as dark, flush on it, its top edge
+   catching a little light. Shown as the lid lands; gone at once when it opens. */
+.ex-shut { position: absolute; left: 0; right: 0; bottom: 100%; height: 125%; border-radius: 3px 3px 0 0; opacity: 0;
+  background: linear-gradient(#27272a, #1c1c1f 45%, #18181a); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09); }
+.ex-mac.closed .ex-shut { opacity: 1; transition: opacity .08s .4s; }
+/* The base (round 4, the owner's pick A: flat), seen from a little above as the lid is (round 8,
+   the owner: the notch sat at the top, under the lid, so the base read as a keyboard growing
+   toward you with its cutout at the wrong end), and as dark as the monitors' stands (round 8, the
+   owner): its top face, widening from the lid's width to the base's as it comes toward you, a
+   faint light on its back edge; then its front edge, darker, with its own faint light where the
+   two faces meet and the thumb notch there: a shallow, wide indent, not a bowl (round 8, the
+   owner: the round one looked weird). */
+.ex-deck { width: 100%; flex: 0 0 3%; min-height: 2px; background: linear-gradient(#222225, #1d1d20);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); clip-path: polygon(3% 0, 97% 0, 100% 100%, 0 100%); }
+.ex-lip { position: relative; width: 100%; flex: 0 0 4%; min-height: 3px; border-radius: 0 0 3px 3px; background: linear-gradient(#1a1a1c, #121213);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
+.ex-lip i { position: absolute; left: 50%; top: 0; width: 14%; height: 40%; transform: translateX(-50%); border-radius: 0 0 40% 40% / 0 0 100% 100%;
+  background: linear-gradient(rgb(0 0 0 / .5), rgb(0 0 0 / .3)); }
 .ex-desk-err { right: 16px; bottom: 8px; z-index: 4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--colorPaletteRedForeground1); font-size: 12px; line-height: 16px; }
 
 /* Tiles and hover panels */
@@ -241,6 +286,8 @@ html[data-still] .ex-wall-pic::before { animation-play-state: paused; }
 /* Keyboard focus on a tile that is on: a ring outside the fill (Fluent's is a thin white line
    inside it, which a bright fill would swallow). */
 .ex-tile[aria-pressed="true"]:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: 2px; }
+/* A tile that does not apply while mirroring: dimmed, its panel still there. */
+.ex-aside .ex-tl { color: var(--colorNeutralForegroundDisabled); }
 .ex-tl { margin-top: 12px; font-size: 13px; line-height: 18px; color: var(--colorNeutralForeground1); }
 .ex-state { width: 256px; justify-content: center; height: 16px; font-size: 12px; line-height: 16px; color: var(--colorNeutralForeground3); display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .ex-state-fail { color: var(--colorPaletteRedForeground1); }
@@ -301,7 +348,8 @@ html[data-still] .ex-wall-pic::before { animation-play-state: paused; }
      Animations stay: a toast's timer is one, and the spinners show work going on. */
   .ex-provider *, .ex-provider *::before, .ex-provider *::after { transition: none !important; }
   .ex-loading { animation: none; }
-  .ex-wall-pic::before { animation: none; }
+  .ex-bloom { animation: none; }
+  .ex-lid, .ex-lid-scr::after, .ex-mac.closed .ex-lid-scr::after, .ex-shut, .ex-mac.closed .ex-shut { transition: none; }
 }
 
 /* High contrast: the gradient and the Mac's light give way to the system's colours. */
@@ -311,8 +359,8 @@ html[data-still] .ex-wall-pic::before { animation-play-state: paused; }
   .ex-num.sel { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .ex-mp.sel { forced-color-adjust: none; background: Canvas; box-shadow: inset 0 0 0 2px Highlight; color: CanvasText; }
   .ex-edge { forced-color-adjust: none; background: Highlight; }
-  .ex-edge::before, .ex-edge::after { display: none; }
-  .ex-heat { display: none; }
+  .ex-edge::before, .ex-edge > i { display: none; }
+  .ex-heat, .ex-win::after { display: none; }
   .ex-showhere, .ex-showhere:hover, .ex-showhere:active { forced-color-adjust: none; background: ButtonFace; color: ButtonText; box-shadow: inset 0 0 0 1px ButtonText; }
   .ex-showhere:hover, .ex-showhere:active { background: Highlight; color: HighlightText; box-shadow: none; }
   .ex-showhere:focus-visible { outline-color: Highlight; }

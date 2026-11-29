@@ -12,12 +12,49 @@ pub enum WindowMode {
     Borderless,
 }
 
+/// How good the Mac's display looks, against how much of the network it takes. The user picks a
+/// level; the bitrate follows from it and the resolution and frame rate streamed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Light,
+    Balanced,
+    #[default]
+    High,
+    Best,
+}
+
+impl Quality {
+    /// Every level, from the lightest to the best.
+    pub const ALL: [Quality; 4] = [Quality::Light, Quality::Balanced, Quality::High, Quality::Best];
+
+    /// The bits each pixel of each frame gets.
+    fn bits_per_pixel(self) -> f64 {
+        match self {
+            Quality::Light => 0.05,
+            Quality::Balanced => 0.09,
+            Quality::High => 0.14,
+            Quality::Best => 0.22,
+        }
+    }
+
+    /// The bitrate Moonlight is asked for, in kbps, kept between 3 and 150 Mbps. Worked out in
+    /// `f64`: the largest resolution at the highest frame rate overflows `u32` in pixels a second.
+    pub fn bitrate_kbps(self, width: u32, height: u32, fps: u32) -> u32 {
+        let kbps = f64::from(width) * f64::from(height) * f64::from(fps) * self.bits_per_pixel() / 1000.0;
+        kbps.round().clamp(3_000.0, 150_000.0) as u32
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamSettings {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub bitrate_kbps: u32,
+    /// A file from before the levels has a `bitrate_kbps` here instead; it is left unread, and
+    /// such a file streams at the default level.
+    #[serde(default)]
+    pub quality: Quality,
     pub window_mode: WindowMode,
     /// The monitor number the viewer opens on; `None` means "toward the Mac".
     #[serde(default)]
@@ -30,7 +67,7 @@ impl Default for StreamSettings {
             width: 2560,
             height: 1440,
             fps: 60,
-            bitrate_kbps: 30000,
+            quality: Quality::High,
             window_mode: WindowMode::Windowed,
             monitor: None,
         }
@@ -129,8 +166,9 @@ pub struct Config {
     /// Closing the window keeps the app running in the tray (or menu bar).
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
-    /// PC: the display starts as soon as the connection to the Mac comes up.
-    #[serde(default = "default_true")]
+    /// PC: the display starts as soon as the connection to the Mac comes up. Off unless the user
+    /// turns it on.
+    #[serde(default)]
     pub start_display_on_connect: bool,
     /// PC: while the Mac has the keyboard, Ctrl reaches it as Command and Windows as Control.
     #[serde(default = "default_true")]
@@ -140,7 +178,7 @@ pub struct Config {
     pub reverse_scroll: bool,
     /// PC: the Mac's sound plays on the PC while the display runs.
     #[serde(default = "default_true")]
-    pub mac_sound: bool,
+    pub share_sound: bool,
 }
 
 fn default_true() -> bool {
@@ -249,10 +287,10 @@ impl Config {
             first_run_done: false,
             clipboard_sharing: true,
             language_follow: true,
-            start_display_on_connect: true,
+            start_display_on_connect: false,
             ctrl_as_cmd: true,
             reverse_scroll: true,
-            mac_sound: true,
+            share_sound: true,
         }
     }
 
@@ -415,13 +453,51 @@ mod tests {
     fn defaults_match_spec() {
         let c = Config::default_new();
         let s = StreamSettings::default();
-        assert_eq!((s.width, s.height, s.fps, s.bitrate_kbps), (2560, 1440, 60, 30000));
+        assert_eq!((s.width, s.height, s.fps, s.quality), (2560, 1440, 60, Quality::High));
         assert_eq!(s.window_mode, WindowMode::Windowed);
         assert_eq!(s.monitor, None);
         assert!(c.peers.is_empty());
         assert_eq!(c.device_id.len(), 32);
         assert!(!c.sunshine_user.is_empty());
         assert!(c.sunshine_pass.len() >= 16);
+    }
+
+    // Each level is a number of bits for each pixel of each frame, so the stream's bitrate follows
+    // the resolution and the frame rate: 2560 × 1440 at 60 fps is about 11, 20, 31 and 49 Mbps.
+    #[test]
+    fn each_quality_gives_a_bitrate_for_the_resolution_and_frame_rate() {
+        let at = |q: Quality| q.bitrate_kbps(2560, 1440, 60);
+        assert_eq!(
+            [at(Quality::Light), at(Quality::Balanced), at(Quality::High), at(Quality::Best)],
+            [11059, 19907, 30966, 48660]
+        );
+        assert_eq!(Quality::High.bitrate_kbps(1920, 1080, 30), 8709);
+    }
+
+    // Moonlight is never asked for less than 3 Mbps or more than 150 Mbps, even at the far ends of
+    // the resolutions and frame rates the app takes (the largest overflows 32 bits on the way).
+    #[test]
+    fn the_bitrate_stays_between_3_and_150_mbps() {
+        assert_eq!(Quality::Light.bitrate_kbps(640, 360, 10), 3000);
+        assert_eq!(Quality::Best.bitrate_kbps(3840, 2160, 120), 150_000);
+        assert_eq!(Quality::Best.bitrate_kbps(7680, 4320, 240), 150_000);
+    }
+
+    #[test]
+    fn quality_is_saved_as_a_lowercase_word_and_high_when_missing() {
+        assert_eq!(Quality::default(), Quality::High);
+        assert_eq!(Quality::ALL, [Quality::Light, Quality::Balanced, Quality::High, Quality::Best]);
+        let text = toml::to_string(&StreamSettings { quality: Quality::Balanced, ..StreamSettings::default() }).unwrap();
+        assert!(text.contains("quality = \"balanced\""), "{text}");
+        let back: StreamSettings = toml::from_str(&text).unwrap();
+        assert_eq!(back.quality, Quality::Balanced);
+        let missing: StreamSettings =
+            toml::from_str("width = 1920
+height = 1080
+fps = 60
+window_mode = \"windowed\"
+").unwrap();
+        assert_eq!(missing.quality, Quality::High);
     }
 
     #[test]
@@ -471,6 +547,8 @@ window_mode = "windowed"
         assert_eq!(c.peers.len(), 1);
         assert_eq!(c.peers[0].placement.side, Side::Left);
         assert_eq!(c.peers[0].stream.width, 1920);
+        // The file's bitrate is from before the quality levels: it is left unread.
+        assert_eq!(c.peers[0].stream.quality, Quality::High);
         assert!(c.peers[0].allowed);
         assert_eq!(c.current, Some(c.peers[0].key()));
         assert!(c.auto_connect);
@@ -482,10 +560,10 @@ window_mode = "windowed"
         let path = dir.path().join("config.toml");
         std::fs::write(&path, OLD_FILE).unwrap();
         let c = Config::load(&path).unwrap();
-        assert!(c.start_display_on_connect);
-        assert!(c.ctrl_as_cmd && c.reverse_scroll && c.mac_sound);
+        assert!(!c.start_display_on_connect);
+        assert!(c.ctrl_as_cmd && c.reverse_scroll && c.share_sound);
         let new = Config::default_new();
-        assert!(new.start_display_on_connect && new.ctrl_as_cmd && new.reverse_scroll && new.mac_sound);
+        assert!(!new.start_display_on_connect && new.ctrl_as_cmd && new.reverse_scroll && new.share_sound);
     }
 
     // Live check, task 9: the id a 1.0 Mac kept for its PC can be stale (1.0 never checked it),

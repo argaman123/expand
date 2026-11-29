@@ -6,6 +6,7 @@ import { showDisplayOn } from "./startGuard";
 import { Desktop16Regular } from "@fluentui/react-icons";
 import { dragView, edgeFor, layoutDesk, nearestSlot, overlayMonitor, placementSlotId, slotFor, type DeskLayout, type DeskShape, type Rect, type Slot } from "./geometry";
 import { ErrorLine, failureText, type Failure } from "./ErrorLine";
+import { Wall } from "./Wall";
 
 /** Placed by transform only: a move can glide without laying the page out again. */
 const at = (x: number, y: number): CSSProperties => ({ transform: `translate(${x}px, ${y}px)` });
@@ -42,8 +43,11 @@ export function Desk({ status }: { status: Status }) {
   const [pending, setPending] = useState<string | null>(null); // the place just dropped on, until the status confirms it
   const [error, setError] = useState<Failure | null>(null);
   const heatEl = useRef<HTMLDivElement>(null);
+  // Mirror (round 6): the Mac's screen on a monitor and nothing crossing an edge; the MacBook
+  // closes its lid (the owner: "an animation for closing the lid… would look cool").
+  const mirror = !!status.mirror && (status.state === "connected" || status.state === "connecting");
   // How near the window is to the edge the cursor crosses to the Mac (useHeat sets --ex-heat).
-  useHeat([heatEl], monitors, status.placement, status.connection === "connected");
+  useHeat([heatEl], monitors, status.placement, status.connection === "connected" && !mirror);
 
   // While the window is being resized everything follows at once; after that, moves glide.
   useLayoutEffect(() => {
@@ -78,7 +82,7 @@ export function Desk({ status }: { status: Status }) {
   const pos = drag ?? (here ? { x: here.x, y: here.y } : null);
   const shown = status.state === "connected" ? overlayMonitor(monitors, status.viewer_monitor) : null;
   const windowed = status.settings.window_mode === "windowed";
-  const edge = slot && !pending && !drag && status.mouse_sharing && status.connection === "connected" ? edgeFor(slot, layout) : null;
+  const edge = slot && !pending && !drag && !mirror && status.mouse_sharing && status.connection === "connected" ? edgeFor(slot, layout) : null;
   const floorW = layout.floor.w;
   // One wallpaper across every monitor's screen, as one desktop picture spanning the displays:
   // each screen shows its own part of it.
@@ -92,7 +96,8 @@ export function Desk({ status }: { status: Status }) {
     : { x: 0, y: 0, w: 1, h: 1 };
   // The Mac's light: only in through the window's side toward the Mac (round 4, the owner: no
   // spot of light at the edge on the desk too), while connected (dimmer while connecting).
-  const light = status.connection === "connected" ? "on" : status.connection === "connecting" ? "dim" : "off";
+  // None while mirroring: nothing crosses.
+  const light = mirror ? "off" : status.connection === "connected" ? "on" : status.connection === "connecting" ? "dim" : "off";
   const heatSide = status.placement.side === "left" ? "left" : status.placement.side === "bottom" ? "bottom" : "right";
 
   useEffect(() => () => void (dragging.current = false), []); // no frames after unmount
@@ -123,7 +128,7 @@ export function Desk({ status }: { status: Status }) {
     setDrag(p);
   };
   const down = (e: React.PointerEvent) => {
-    if (!here || e.button !== 0 || drag) return;
+    if (!here || e.button !== 0 || drag || mirror) return; // where it sits means nothing while mirroring
     const r = ref.current!.getBoundingClientRect();
     grab.current = { dx: e.clientX - r.left - here.x, dy: e.clientY - r.top - here.y }; // not zoomed yet
     pointer.current = { x: e.clientX, y: e.clientY };
@@ -189,9 +194,10 @@ export function Desk({ status }: { status: Status }) {
           <div className="ex-bezel" style={box(m)}>
             <div className="ex-scr">
               <div className="ex-wall">
-                <div className="ex-wall-pic" style={{ left: span.x - m.x, top: span.y - m.y, width: span.w, height: span.h }} />
+                <Wall style={{ left: span.x - m.x, top: span.y - m.y, width: span.w, height: span.h }} />
               </div>
               <div className={`ex-macscreen${shown === m.number ? " on" : ""}${windowed ? " windowed" : ""}`}>
+                <Wall light />
                 <div className="w1" />
                 <div className="w2" />
               </div>
@@ -206,11 +212,11 @@ export function Desk({ status }: { status: Status }) {
           </div>
         </div>
       ))}
-      <div className={`ex-edge${edge ? ` on ${slot?.side ?? ""}` : ""}${edge && edge.w > edge.h ? " across" : ""}`} style={edge ? box(edge) : undefined} />
+      <div className={`ex-edge${edge ? ` on ${slot?.side ?? ""}` : ""}${edge && edge.w > edge.h ? " across" : ""}`} style={edge ? box(edge) : undefined}><i /></div>
       {pos && (
         <div
           ref={macEl}
-          className={`ex-mac${drag ? " dragging" : ""}`}
+          className={`ex-mac${drag ? " dragging" : ""}${mirror ? " closed" : ""}`}
           style={{ ...at(pos.x, pos.y), width: layout.mac.w, height: layout.mac.h }}
           onPointerDown={down}
           onPointerMove={move}
@@ -219,9 +225,11 @@ export function Desk({ status }: { status: Status }) {
           onLostPointerCapture={up}
         >
           <div className="ex-mac-body">
-            <div className="ex-lid"><div className="ex-lid-scr"><i /></div></div>
+            <div className="ex-lid"><div className="ex-lid-scr"><Wall light /><i /></div></div>
+            {/* The base: its top face, then its front edge with the thumb notch; closed, the lid's
+                back lies flush on it (.ex-shut). */}
             <div className="ex-deck" />
-            <div className="ex-lip"><i /></div>
+            <div className="ex-lip"><i /><span className="ex-shut" /></div>
           </div>
         </div>
       )}

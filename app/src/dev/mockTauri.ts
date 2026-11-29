@@ -11,7 +11,6 @@
 // the middle of monitor 2), `&max=N` maximised on monitor N, `&scale=1.5`. `window.__mock.moveWindow(x, y)`
 // moves it, as a drag would (a `tauri://move` event).
 import type { Monitor, Status } from "../api";
-import "./lookOptions"; // the round 3 options (?wall=c)
 
 const MONITORS: Monitor[] = [
   { number: 1, left: -1920, top: 358, right: 0, bottom: 1438 },
@@ -37,7 +36,7 @@ function base(): Status {
     peer_name: "MacBook Air",
     peer_host: "192.168.1.20",
     paired: true,
-    settings: { width: 2560, height: 1440, fps: 60, bitrate_mbps: 40, window_mode: "borderless", monitor: 2 },
+    settings: { width: 2560, height: 1440, fps: 60, quality: "high", window_mode: "borderless", monitor: 2 },
     config_error: null,
     mouse_sharing: true,
     mac_side: side,
@@ -56,7 +55,7 @@ function base(): Status {
     peer_addresses: ["192.168.1.20"],
     latency_ms: q.has("latency") ? Number(q.get("latency")) : 3,
     viewer_monitor: 2,
-    ...(q.has("old") ? {} : { start_display_on_connect: true, ctrl_as_cmd: true, reverse_scroll: true, mac_sound: true }),
+    ...(q.has("old") ? {} : { start_display_on_connect: false, ctrl_as_cmd: true, reverse_scroll: true, share_sound: true }),
   };
 }
 
@@ -65,6 +64,8 @@ function initial(): Status {
   switch (scenario) {
     case "display":
       return { ...s, state: "connected" };
+    case "mirror":
+      return { ...s, state: "connected", mirror: true };
     case "windowed":
       return { ...s, state: "connected", settings: { ...s.settings, window_mode: "windowed" } };
     case "off":
@@ -129,12 +130,16 @@ const replies: Record<string, (args: Record<string, unknown>) => unknown> = {
   set_start_display_on_connect: ({ enabled }) => set({ start_display_on_connect: !!enabled }),
   set_ctrl_as_cmd: ({ enabled }) => set({ ctrl_as_cmd: !!enabled }),
   set_reverse_scroll: ({ enabled }) => set({ reverse_scroll: !!enabled }),
-  set_mac_sound: ({ enabled }) => set({ mac_sound: !!enabled }),
+  set_share_sound: ({ enabled }) => set({ share_sound: !!enabled }),
   display_start: () => {
-    set({ state: "connecting" });
+    set({ state: "connecting", mirror: false });
     setTimeout(() => set({ state: "connected" }), 1200);
   },
-  display_stop: () => set({ state: "disconnected" }),
+  mirror_start: () => {
+    set({ state: "connecting", mirror: true });
+    setTimeout(() => set({ state: "connected" }), 1200);
+  },
+  display_stop: () => set({ state: "disconnected", mirror: false }),
   display_window: ({ monitor }) =>
     set({ settings: { ...status.settings, window_mode: "windowed" }, ...(monitor != null ? { viewer_monitor: monitor as number } : {}) }),
   display_full_screen: ({ monitor }) =>

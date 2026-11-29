@@ -5,6 +5,7 @@ pub mod channel;
 pub mod follower;
 pub mod geometry;
 pub mod keys;
+pub mod power;
 pub mod wire;
 
 #[cfg(windows)]

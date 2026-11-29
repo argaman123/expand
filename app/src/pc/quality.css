@@ -1,0 +1,6 @@
+/* The Quality slider (round 6, the owner's pick B): as wide as the dropdowns above it (156px), its
+   track's ends on their edges (the slider keeps 8px each side for its thumb), with what the two
+   ends mean under them in small grey type. No level name: the slider alone says it. */
+.ex-quality { display: grid; width: 156px; }
+.ex-quality .fui-Slider { min-width: 0; width: calc(100% + 16px); margin-inline: -8px; }
+.ex-quality-ends { display: flex; justify-content: space-between; margin-top: -3px; font-size: 11px; line-height: 12px; color: var(--colorNeutralForeground3); }

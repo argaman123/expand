@@ -5,6 +5,8 @@ mod appearance;
 mod awake;
 mod bar;
 mod display;
+#[cfg(any(windows, test))]
+mod ico;
 pub mod state;
 mod system;
 mod macmenu;
@@ -13,11 +15,12 @@ mod macmenu;
 mod panel;
 
 use serde::{Deserialize, Serialize};
-use expand_core::config::{Config, Peer, Placement, StreamSettings, WindowMode};
+use expand_core::config::{Config, Peer, Placement, Quality, StreamSettings, WindowMode};
 use expand_core::side::Side;
 use expand_core::mouse::MouseManager;
 use expand_core::session::State;
 use state::{AppState, PairingDto, StatusDto, ROLE};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
@@ -42,7 +45,7 @@ struct SettingsInput {
     width: u32,
     height: u32,
     fps: u32,
-    bitrate_mbps: u32,
+    quality: Quality,
     window_mode: String,
     monitor: Option<u32>,
     /// The user picked `monitor` with this change (a monitor button), rather than it being
@@ -72,19 +75,30 @@ fn get_status(shared: tauri::State<'_, Shared>) -> StatusDto {
     shared.status()
 }
 
-/// Starts the display; it needs the connection to the Mac to be up.
-fn start_display(app: &AppHandle, shared: &Shared) -> Result<(), String> {
+/// Starts the display, as a mirror when `mirror` (Mirror mode); it needs the connection to the
+/// Mac to be up. Nothing happens while a display is already running.
+fn start_display(app: &AppHandle, shared: &Shared, mirror: bool) -> Result<(), String> {
     if shared.status().connection != "connected" {
         return Err("connect to the Mac first".to_string());
     }
-    client::start_session(app, shared.clone())
+    client::start_session(app, shared.clone(), mirror)
 }
 
+/// Starts the display extending the Mac; a running mirror is switched to it.
 #[tauri::command]
-fn display_start(app: AppHandle, shared: tauri::State<'_, Shared>) -> Result<(), String> {
-    start_display(&app, shared.inner())
+async fn display_start(app: AppHandle, shared: tauri::State<'_, Shared>) -> Result<(), String> {
+    start_display_as(&app, shared.inner(), false).await
 }
 
+/// Starts the display as a mirror (Mirror mode): the MacBook's own screen shows the same
+/// picture, and the pointer does not cross the edge while it runs (the saved mouse setting stays
+/// as it is). A running extended display is switched to it. `display_stop` ends it.
+#[tauri::command]
+async fn mirror_start(app: AppHandle, shared: tauri::State<'_, Shared>) -> Result<(), String> {
+    start_display_as(&app, shared.inner(), true).await
+}
+
+/// Ends the display, a mirror too: the crossing comes back as the session winds down.
 #[tauri::command]
 fn display_stop(app: AppHandle, shared: tauri::State<'_, Shared>) {
     // The display window goes at once; the session winds down behind it.
@@ -99,7 +113,7 @@ fn display_stop(app: AppHandle, shared: tauri::State<'_, Shared>) {
 /// Until the window is rebuilt this is `display_start`.
 #[tauri::command]
 fn connect(app: AppHandle, shared: tauri::State<'_, Shared>) -> Result<(), String> {
-    start_display(&app, shared.inner())
+    start_display(&app, shared.inner(), false)
 }
 
 /// Until the window is rebuilt this is `display_stop`.
@@ -122,7 +136,7 @@ async fn asked_to_connect(app: &AppHandle, shared: &Shared) {
     shared.ask_connect(true);
     sync_mouse(app).await;
     if ROLE == "client" && shared.starts_display_now(&shared.mouse_status()) {
-        if let Err(e) = start_display(app, shared) {
+        if let Err(e) = start_display(app, shared, false) {
             eprintln!("expand: the display did not start on connect: {e}");
         }
     }
@@ -582,44 +596,66 @@ async fn save_settings(app: AppHandle, shared: tauri::State<'_, Shared>, setting
         width: settings.width,
         height: settings.height,
         fps: settings.fps,
-        bitrate_kbps: settings.bitrate_mbps.saturating_mul(1000),
+        quality: settings.quality,
         window_mode,
         monitor: settings.monitor,
     })?;
-    // A running display restarts to pick up the new settings; the sharing link stays as it is.
-    // Its window stays up, "Starting" in it, until the new session's viewer is in it.
+    // A running display restarts to pick up the new settings, a mirror as a mirror; the sharing
+    // link stays as it is.
     let mut restarted = Ok(());
     if shared.has_session() {
-        #[cfg(windows)]
-        let asked_at = display::restarting();
-        shared.cancel_session();
-        let mut waited = 0;
-        while shared.has_session() {
-            if waited >= 4000 {
-                restarted = Err("the display did not stop; the new settings are saved, start it again".to_string());
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            waited += 50;
-        }
-        // Closed while the old session wound down: the display stays closed.
-        #[cfg(windows)]
-        let closed = !display::restart_still_wanted(asked_at);
-        #[cfg(not(windows))]
-        let closed = false;
-        if restarted.is_ok() && !closed {
-            restarted = start_display(&app, shared.inner());
-        }
-        // Given up: the window held up for the restart goes.
-        #[cfg(windows)]
-        if restarted.is_err() {
-            display::close(&app);
-        }
+        let mirror = shared.mirroring();
+        restarted = restart_display(&app, shared.inner(), mirror, "the display did not stop; the new settings are saved, start it again").await;
     }
     // Sharing places the pointer in the viewer by the stream's shape; it hears of the new size
     // whether or not the display came back.
     sync_mouse(&app).await;
     restarted
+}
+
+/// Stops the running display and starts it again, as a mirror when `mirror`. Its window stays
+/// up, "Starting" in it, until the new session's viewer is in it. `not_stopped` is the error
+/// when the old display does not stop within 4 s.
+async fn restart_display(app: &AppHandle, shared: &Shared, mirror: bool, not_stopped: &str) -> Result<(), String> {
+    let mut restarted = Ok(());
+    #[cfg(windows)]
+    let asked_at = display::restarting();
+    shared.cancel_session();
+    let mut waited = 0;
+    while shared.has_session() {
+        if waited >= 4000 {
+            restarted = Err(not_stopped.to_string());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        waited += 50;
+    }
+    // Closed while the old session wound down: the display stays closed.
+    #[cfg(windows)]
+    let closed = !display::restart_still_wanted(asked_at);
+    #[cfg(not(windows))]
+    let closed = false;
+    if restarted.is_ok() && !closed {
+        restarted = start_display(app, shared, mirror);
+    }
+    // Given up: the window held up for the restart goes.
+    #[cfg(windows)]
+    if restarted.is_err() {
+        display::close(app);
+    }
+    restarted
+}
+
+/// Starts the display as an extension of the Mac or as a mirror (`mirror`). One running in the
+/// other mode is switched (stopped, then started again); one already in this mode is left alone.
+async fn start_display_as(app: &AppHandle, shared: &Shared, mirror: bool) -> Result<(), String> {
+    if shared.has_session() && shared.mirroring() != mirror {
+        if shared.status().connection != "connected" {
+            return Err("connect to the Mac first".to_string());
+        }
+        return restart_display(app, shared, mirror, "the display did not stop; start it again").await;
+    }
+    start_display(app, shared, mirror)
 }
 
 #[tauri::command]
@@ -695,8 +731,8 @@ async fn set_reverse_scroll(app: AppHandle, shared: tauri::State<'_, Shared>, en
 
 /// PC: the Mac's sound plays on the PC, from the display's next start.
 #[tauri::command]
-fn set_mac_sound(shared: tauri::State<'_, Shared>, enabled: bool) -> Result<(), String> {
-    shared.set_mac_sound(enabled)
+fn set_share_sound(shared: tauri::State<'_, Shared>, enabled: bool) -> Result<(), String> {
+    shared.set_share_sound(enabled)
 }
 
 /// PC: the display starts whenever the connection to the Mac comes up.
@@ -816,6 +852,7 @@ fn announce(app: &AppHandle, shared: &AppState) {
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_tooltip(Some(state::tray_text(status.state, status.mouse_state)));
     }
+    set_tray_look(app, state::sharing_active(&status));
     let _ = app.emit("state-changed", status);
 }
 
@@ -864,8 +901,8 @@ mod client {
     use expand_core::session::engines::RealViewer;
     use std::net::{IpAddr, SocketAddr};
 
-    /// Starts a session unless one is already running.
-    pub fn start_session(app: &AppHandle, shared: Shared) -> Result<(), String> {
+    /// Starts a session unless one is already running; a mirror when `mirror` (Mirror mode).
+    pub fn start_session(app: &AppHandle, shared: Shared, mirror: bool) -> Result<(), String> {
         if ROLE != "client" {
             return Err("connect from the PC".to_string());
         }
@@ -875,7 +912,7 @@ mod client {
         if ips.is_empty() {
             return Err("the saved Mac address is not valid".to_string());
         }
-        let Some(cancel) = shared.begin_session() else {
+        let Some(cancel) = shared.begin_session(mirror) else {
             return Ok(());
         };
         let app = app.clone();
@@ -892,7 +929,9 @@ mod client {
         );
         // Not tracked by a handle: exit waits for `AppState`'s session slot to clear instead.
         tauri::async_runtime::spawn(async move {
-            // The display is in use now: tell the Mac, on the same connection.
+            // The display is in use now: tell the Mac, on the same connection. A mirror also
+            // suspends the crossing here, and the `sync_mouse` after the session brings it back,
+            // however the session ends.
             sync_mouse(&app).await;
             let cfg = shared.cfg.lock().unwrap().clone();
             match RealViewer::new(peer.placement, peer.stream.monitor) {
@@ -912,7 +951,7 @@ mod client {
                         let app = pairing_app.clone();
                         tauri::async_runtime::spawn(async move { sync_mouse(&app).await });
                     };
-                    if let Some(peer) = run(addrs, &cfg, &mut viewer, &shared.state, cancel.clone(), &save_now, None).await {
+                    if let Some(peer) = run(addrs, &cfg, &mut viewer, &shared.state, cancel.clone(), &save_now, None, mirror).await {
                         // Only onto the entry if it is still there, and never changing which
                         // Mac is current (the user may have switched or forgotten it meanwhile).
                         shared.write_back_session(&old_key2, &peer);
@@ -931,7 +970,7 @@ mod client {
             announce(&app, &shared);
             if comeback == crate::state::Comeback::Now {
                 eprintln!("expand: the connection came back under the display; it starts again");
-                if let Err(e) = start_display(&app, &shared) {
+                if let Err(e) = start_display(&app, &shared, mirror) {
                     eprintln!("expand: the display did not come back: {e}");
                 }
             }
@@ -1085,6 +1124,61 @@ mod host {
     }
 }
 
+/// What the tray icon shows now: 0 = not set yet, 1 = idle, 2 = sharing is on.
+static TRAY_LOOK: AtomicU8 = AtomicU8::new(0);
+
+/// The tray icon for "sharing is on" or idle. Changed only when that really changed, so the
+/// shell is not asked to redraw the icon on every status update.
+fn set_tray_look(app: &AppHandle, active: bool) {
+    let want = if active { 2 } else { 1 };
+    if TRAY_LOOK.swap(want, Ordering::Relaxed) == want {
+        return;
+    }
+    if let (Some(tray), Some(icon)) = (app.tray_by_id("main"), tray_icon(app, active)) {
+        let _ = tray.set_icon(Some(icon));
+        // set_icon forgets the template flag on the Mac.
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_icon_as_template(true);
+    }
+}
+
+/// The Mac's menu-bar icons are templates the system tints: filled right half while sharing,
+/// the outline alone when idle.
+#[cfg(target_os = "macos")]
+fn tray_icon<'a>(_app: &'a AppHandle, active: bool) -> Option<tauri::image::Image<'a>> {
+    let bytes: &[u8] = if active {
+        include_bytes!("../icons/tray-template@2x.png")
+    } else {
+        include_bytes!("../icons/tray-template-idle@2x.png")
+    };
+    tauri::image::Image::from_bytes(bytes).ok()
+}
+
+/// The notification area shows the small icon size (16 px at 100%, 24 at 150%); the window
+/// icon is the large one, which the shell would shrink and blur. icon.ico has the small
+/// drawing at each of those sizes, so ask the app icon resource for the small one; tray-idle.ico
+/// is the same drawing in grey, read at the same size.
+#[cfg(windows)]
+fn tray_icon<'a>(app: &'a AppHandle, active: bool) -> Option<tauri::image::Image<'a>> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    let small = u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) }).unwrap_or(0);
+    if !active && small > 0 {
+        let idle = ico::rgba_at(include_bytes!("../icons/tray-idle.ico"), small);
+        if let Some((rgba, w, h)) = idle {
+            return Some(tauri::image::Image::new_owned(rgba, w, h));
+        }
+    }
+    (small > 0)
+        .then(|| tauri::image::Image::from_app_icon_resource(small).ok())
+        .flatten()
+        .or_else(|| app.default_window_icon().cloned())
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn tray_icon<'a>(app: &'a AppHandle, _active: bool) -> Option<tauri::image::Image<'a>> {
+    app.default_window_icon().cloned()
+}
+
 fn build_tray(app: &AppHandle, shared: &Shared) -> tauri::Result<()> {
     let menu = if ROLE == "client" {
         client_menu(app, &shared.status())?
@@ -1165,7 +1259,7 @@ fn build_tray(app: &AppHandle, shared: &Shared) -> tauri::Result<()> {
                     shared.cancel_session();
                     Ok(())
                 } else {
-                    start_display(&app, &shared)
+                    start_display(&app, &shared, false)
                 };
                 tray_failed(&app, &shared, result);
             }
@@ -1180,31 +1274,15 @@ fn build_tray(app: &AppHandle, shared: &Shared) -> tauri::Result<()> {
                 }
             }
         });
-    // The Mac's menu bar wants a monochrome template icon that the system tints.
+    // The look at start-up follows the current status; the Mac's menu bar wants a template icon.
+    let active = state::sharing_active(&shared.status());
+    TRAY_LOOK.store(if active { 2 } else { 1 }, Ordering::Relaxed);
+    if let Some(icon) = tray_icon(app, active) {
+        tray = tray.icon(icon);
+    }
     #[cfg(target_os = "macos")]
     {
-        tray = tray
-            .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template@2x.png"))?)
-            .icon_as_template(true);
-    }
-    // The notification area shows the small icon size (16 px at 100%, 24 at 150%); the window
-    // icon is the large one, which the shell would shrink and blur. icon.ico has the small
-    // drawing at each of those sizes, so ask the app icon resource for the small one.
-    #[cfg(windows)]
-    {
-        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
-        let small = u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) }).unwrap_or(0);
-        let icon = (small > 0)
-            .then(|| tauri::image::Image::from_app_icon_resource(small).ok())
-            .flatten()
-            .or_else(|| app.default_window_icon().cloned());
-        if let Some(icon) = icon {
-            tray = tray.icon(icon);
-        }
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
+        tray = tray.icon_as_template(true);
     }
     tray.build(app)?;
     Ok(())
@@ -1356,6 +1434,7 @@ pub fn run() {
             open_url,
             disconnect_mac,
             display_start,
+            mirror_start,
             display_stop,
             set_auto_connect,
             forget_mac,
@@ -1383,7 +1462,7 @@ pub fn run() {
             set_language_follow,
             set_ctrl_as_cmd,
             set_reverse_scroll,
-            set_mac_sound,
+            set_share_sound,
             set_start_display_on_connect,
             get_monitors,
             close_window,
@@ -1484,12 +1563,14 @@ pub fn run() {
                     mouse_shared.set_mouse_status(status);
                     if comeback {
                         eprintln!("expand: the connection is back; so is the display");
-                        if let Err(e) = start_display(&mouse_app, &mouse_shared) {
+                        // As it was: a mirror comes back a mirror.
+                        let mirror = mouse_shared.last_was_mirror();
+                        if let Err(e) = start_display(&mouse_app, &mouse_shared, mirror) {
                             eprintln!("expand: the display did not come back: {e}");
                         }
                     } else if start {
                         eprintln!("expand: connected; the display starts (start the display when connected)");
-                        if let Err(e) = start_display(&mouse_app, &mouse_shared) {
+                        if let Err(e) = start_display(&mouse_app, &mouse_shared, false) {
                             eprintln!("expand: the display did not start on connect: {e}");
                         }
                     }
@@ -1550,6 +1631,35 @@ pub fn run() {
                         push_panel_status(&menu_app, &menu_shared, &status, false);
                     }
                 });
+                // The Mac going to sleep: its display connections end with the sharing one (which
+                // the sharing server ends itself, `share::power`), as a Disconnect would end them,
+                // and the Stay awake assertion goes, before the Mac is let sleep. Nothing is held
+                // while it sleeps (`wants_awake`).
+                expand_core::share::power::watch_system();
+                let (power_app, power_shared) = (handle.clone(), shared.clone());
+                tauri::async_runtime::spawn(async move {
+                    let rest = expand_core::share::power::hub();
+                    let _listening = rest.listening();
+                    let mut power = rest.subscribe();
+                    while power.changed().await.is_ok() {
+                        let now = *power.borrow_and_update();
+                        if let expand_core::share::power::Power::Asleep(_) = now {
+                            // After the sharing goodbye: a PC whose display ended while it still
+                            // saw the Mac connected would take it for a failure, and the display
+                            // would not come back after the wake.
+                            let until = std::time::Instant::now() + Duration::from_millis(1000);
+                            while power_shared.connected_pc().is_some() && std::time::Instant::now() < until {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            power_shared.kick_all_controls();
+                        }
+                        announce(&power_app, &power_shared);
+                        if let expand_core::share::power::Power::Asleep(n) = now {
+                            rest.let_go(n);
+                        }
+                    }
+                });
                 let background = app.state::<Background>();
                 let task = tauri::async_runtime::spawn(host::run(
                     handle.clone(),
@@ -1568,6 +1678,25 @@ pub fn run() {
             wind_down(app);
         }
     });
+}
+
+#[cfg(test)]
+mod settings_input_tests {
+    use super::SettingsInput;
+    use expand_core::config::Quality;
+
+    /// The page sends the quality level as a lowercase word; a word that is no level is refused.
+    #[test]
+    fn the_page_sends_the_quality_as_a_word() {
+        let input = |quality: &str| {
+            serde_json::from_value::<SettingsInput>(serde_json::json!({
+                "width": 2560, "height": 1440, "fps": 60, "quality": quality, "window_mode": "windowed", "monitor": null,
+            }))
+        };
+        assert_eq!(input("light").unwrap().quality, Quality::Light);
+        assert_eq!(input("best").unwrap().quality, Quality::Best);
+        assert!(input("30").is_err());
+    }
 }
 
 #[cfg(test)]

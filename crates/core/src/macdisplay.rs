@@ -56,6 +56,18 @@ pub fn place_virtual(id: u32, toward_pc: Side) -> Result<(), String> {
         .map_err(|e| format!("could not apply the display arrangement ({e})"))
 }
 
+/// Mirror mode's screen: the MacBook's own, streamed as it is, so the PC sees what the Mac shows
+/// and the Mac's screen stays exactly as it is (the owner, 2026-11-26: "it mirrors the Mac, not
+/// the opposite way… it should use the main one"). `None` when it is not up (the lid is closed):
+/// then a virtual display is made, and is the Mac's only screen. Not by macOS mirroring onto the
+/// virtual display: the built-in screen, streamed while it had a mirror, gave no picture (live
+/// test, 2026-11-26), and the mirror itself draws no frames.
+#[cfg(target_os = "macos")]
+pub fn builtin_screen() -> Option<u32> {
+    use core_graphics::display::CGDisplay;
+    CGDisplay::active_displays().ok()?.into_iter().find(|&id| CGDisplay::new(id).is_builtin())
+}
+
 /// The vendor number the helper gives Expand's display ("SS"), to tell it from real ones.
 pub const VENDOR_ID: u32 = 0x5353;
 

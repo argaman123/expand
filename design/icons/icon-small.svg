@@ -1,18 +1,13 @@
-<!-- The app icon for 16 to 40 px (the PC's tray, title bars, the .ico's small sizes): the same
-     split tile, full bleed, with a faint light rim in place of the glow and shadows, a bigger
-     pointer and a thicker outline. On a 32 grid, so the edges land on whole pixels at 16 and 32 px. -->
+<!-- Expand's app icon for 16-40 px (tray, title bars, the .ico's small sizes). Written by scripts/make-icon-svgs.py (the pointer is Bibata Modern's, GPL-3.0). -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
   <defs>
-    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3b45"/><stop offset="1" stop-color="#1e1f25"/></linearGradient>
-    <linearGradient id="right" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6fcbff"/><stop offset=".5" stop-color="#5d8bff"/><stop offset="1" stop-color="#6f3ae8"/></linearGradient>
-    <clipPath id="sq"><rect width="32" height="32" rx="7"/></clipPath>
+    <linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3c3d48"/><stop offset="1" stop-color="#272831"/></linearGradient>
+    <radialGradient id="bb" cx=".25" cy=".2" r=".9"><stop offset="0" stop-color="#6a8cff" stop-opacity=".95"/><stop offset=".55" stop-color="#6a8cff" stop-opacity=".3"/><stop offset="1" stop-color="#6a8cff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="bv" cx=".8" cy=".9" r=".8"><stop offset="0" stop-color="#8a5cf0" stop-opacity=".9"/><stop offset="1" stop-color="#8a5cf0" stop-opacity="0"/></radialGradient>
+    <linearGradient id="wash" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#7fd8ff" stop-opacity=".7"/><stop offset=".35" stop-color="#7fd8ff" stop-opacity=".18"/><stop offset="1" stop-color="#7fd8ff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="line" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fe4ff"/><stop offset=".6" stop-color="#7aa8ff"/><stop offset="1" stop-color="#a77bff"/></linearGradient>
+    <clipPath id="sq"><rect x="0.00" y="0.00" width="32.00" height="32.00" rx="7.00"/></clipPath>
   </defs>
-  <g clip-path="url(#sq)">
-    <rect width="16" height="32" fill="url(#left)"/>
-    <rect x="16" width="16" height="32" fill="url(#right)"/>
-    <!-- A faint light rim, one pixel wide at 16 px, so the dark half still has an edge on a dark
-         taskbar. -->
-    <rect x="1" y="1" width="30" height="30" rx="6" fill="none" stroke="#fff" stroke-opacity=".24" stroke-width="2"/>
-  </g>
-  <path d="M9 4 L9 24.5 L14 19.5 L17.5 27.5 L21.5 25.75 L18 18 L25 18 Z" fill="#fff" stroke="#111217" stroke-width="2" stroke-linejoin="round"/>
+  <g clip-path="url(#sq)"><rect x="0.00" y="0.00" width="16.00" height="32.00" fill="url(#gl)"/><rect x="16.00" y="0.00" width="16.00" height="32.00" fill="#3d3399"/><rect x="16.00" y="0.00" width="16.00" height="32.00" fill="url(#bb)"/><rect x="16.00" y="0.00" width="16.00" height="32.00" fill="url(#bv)"/><rect x="16.00" y="0.00" width="5.83" height="32.00" fill="url(#wash)"/><rect x="15.69" y="0.00" width="0.62" height="32.00" fill="url(#line)"/></g>
+  <g transform="translate(5.10 5.12) scale(0.0850)"><path d="M201.163 133.54L201.149 133.528L201.134 133.515L91.6855 36.4935C86.5144 31.7659 81.4269 27.9549 76.5421 25.525C71.7671 23.1497 66.0861 21.5569 60.4133 23.1213C54.3118 24.8039 50.4875 29.4674 48.3639 34.759C46.3122 39.8715 45.4999 46.2787 45.4999 53.5383L45.4999 200.431V200.493L45.5008 200.555C45.6218 208.862 50.4279 217.843 55.9963 223.894C58.8934 227.043 62.5163 229.986 66.6704 231.742C70.9172 233.537 76.217 234.254 81.4691 231.884C85.7536 229.951 89.6754 226.055 92.8565 222.651C94.6841 220.695 96.8336 218.252 99.0355 215.749C100.71 213.847 102.414 211.91 104.03 210.126C112.189 201.122 121.346 192.286 132.161 187.407C143.013 182.511 155.809 181.375 167.963 181.146C170.959 181.089 173.85 181.087 176.65 181.085H176.663H176.686C179.447 181.083 182.164 181.081 184.662 181.019C189.231 180.906 194.643 180.609 198.777 178.88C208.711 174.723 210.972 163.838 210.753 156.445C210.521 148.596 207.57 139.272 201.163 133.54Z" fill="#fff" stroke="#000" stroke-width="20" stroke-linejoin="round"/></g>
 </svg>

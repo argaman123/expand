@@ -9,9 +9,10 @@ pub const MAX_LINE: usize = 64 * 1024;
 /// Expand's protocol version, said in the control link's hello and challenge and in the
 /// mouse and keyboard channel's hellos. 2: the sharing channel says its version and claims the
 /// Mac only after the PC's proof. 3: pairing is a SPAKE2 exchange keyed by the code (the token
-/// never crosses the network in the clear). A side that says no version is older than 3.
+/// never crosses the network in the clear). 4: files dragged onto the display window
+/// (`ToMac::Drag`), which an older Mac does not know. A side that says no version is older than 3.
 /// Versions that differ do not pair, and do not share the mouse and keyboard.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -48,7 +49,16 @@ pub enum Message {
         #[serde(default)]
         token: String,
     },
-    Start { width: u32, height: u32, fps: u32 },
+    /// PC to Mac: start the display at this size. With `mirror` the MacBook's own screen mirrors
+    /// it (Mirror mode). Left out when false, so the line is what it was before Mirror; a Mac
+    /// that does not know it skips it and gives the extended display.
+    Start {
+        width: u32,
+        height: u32,
+        fps: u32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        mirror: bool,
+    },
     Ready,
     Failed { part: String, reason: String },
     SunshinePair { pin: String },
@@ -62,6 +72,10 @@ pub enum Message {
     /// Mac to PC, before `Ready`: every address it can be reached at (home network, Tailscale,
     /// a cable link), so the PC can try them all next time.
     Addresses { list: Vec<String> },
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn invalid(msg: impl Into<String>) -> std::io::Error {
@@ -110,7 +124,8 @@ mod tests {
             Message::PairConfirm { pake: "41cd".into(), confirm: "ef".into() },
             Message::PairResult { accepted: true, confirm: "ab".into(), token: "cd".into() },
             Message::PairResult { accepted: false, confirm: String::new(), token: String::new() },
-            Message::Start { width: 2560, height: 1440, fps: 60 },
+            Message::Start { width: 2560, height: 1440, fps: 60, mirror: false },
+            Message::Start { width: 2560, height: 1440, fps: 60, mirror: true },
             Message::Ready,
             Message::Failed { part: "Sunshine".into(), reason: "already running".into() },
             Message::SunshinePair { pin: "1234".into() },
@@ -137,11 +152,27 @@ mod tests {
 
     #[test]
     fn start_has_the_exact_wire_form() {
-        let m = Message::Start { width: 2560, height: 1440, fps: 60 };
+        let m = Message::Start { width: 2560, height: 1440, fps: 60, mirror: false };
         assert_eq!(
             serde_json::to_string(&m).unwrap(),
             r#"{"type":"start","width":2560,"height":1440,"fps":60}"#
         );
+    }
+
+    #[test]
+    fn a_mirror_start_says_so() {
+        let m = Message::Start { width: 2560, height: 1440, fps: 60, mirror: true };
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"type":"start","width":2560,"height":1440,"fps":60,"mirror":true}"#
+        );
+    }
+
+    /// A start from a PC older than Mirror asks for the extended display.
+    #[test]
+    fn a_start_without_mirror_is_the_extended_display() {
+        let m: Message = serde_json::from_str(r#"{"type":"start","width":2560,"height":1440,"fps":60}"#).unwrap();
+        assert_eq!(m, Message::Start { width: 2560, height: 1440, fps: 60, mirror: false });
     }
 
     #[test]

@@ -261,7 +261,7 @@ pub fn setting_in(status: &crate::mouse::MouseStatus) -> Option<bool> {
     use crate::mouse::MouseStatus::*;
     match status {
         Connected { uses: Some(u), .. } => Some(u.ctrl_as_cmd),
-        Off | Ended(_) => Some(false),
+        Off | Ended(_) | Asleep => Some(false),
         Connected { uses: None, .. } | Connecting | Lost(_) => None,
     }
 }

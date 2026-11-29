@@ -12,6 +12,7 @@ import { Controls } from "./Controls";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { useNotices, type Notice } from "./useNotices";
 import { ErrorLine, failureText, type Failure } from "./ErrorLine";
+import { steadyConnection } from "./steady";
 import "../brand.css";
 import "./pc.css";
 
@@ -46,6 +47,25 @@ function useBackdrop(): "mica" | "solid" {
 
 const BANNER_PX = 40;
 
+/** The status as the header and the desk show it: a connection that drops keeps looking
+ *  connected for a few seconds while it comes back by itself (`steadyConnection`). Everything
+ *  that acts on the connection keeps the real status. */
+function useSteadyStatus(status: Status): Status {
+  const shown = useRef(status.connection);
+  const held = useRef<number | null>(null);
+  const [, again] = useState(0);
+  const now = steadyConnection(shown.current, held.current, status.connection, Date.now());
+  shown.current = now.shown;
+  held.current = now.heldSince;
+  const recheckIn = now.recheckIn;
+  useEffect(() => {
+    if (recheckIn == null) return;
+    const t = setTimeout(() => again((n) => n + 1), recheckIn + 20);
+    return () => clearTimeout(t);
+  }, [recheckIn, status]);
+  return now.shown === status.connection ? status : { ...status, connection: now.shown };
+}
+
 /** The PC window. Its frame (theme, backdrop, title bar) is there before the status arrives, so
  *  the frameless window can always be seen, moved and closed. */
 export function PcApp({ status }: { status: Status | null }) {
@@ -76,6 +96,7 @@ function PcBody({ status, system, refreshSystem, winEl }: {
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [actionError, setActionError] = useState<Failure | null>(null);
+  const steady = useSteadyStatus(status);
   const toasterId = useId("toaster");
   const { dispatchToast, dismissToast } = useToastController(toasterId);
   const toastSeq = useRef(0);
@@ -130,8 +151,8 @@ function PcBody({ status, system, refreshSystem, winEl }: {
           )}
         </div>
       )}
-      <Header status={status} onOpenSettings={() => setSettingsOpen(true)} />
-      <div className="ex-slot-desk"><Desk status={status} /></div>
+      <Header status={steady} onOpenSettings={() => setSettingsOpen(true)} />
+      <div className="ex-slot-desk"><Desk status={steady} /></div>
       <div className="ex-slot-controls"><Controls status={status} /></div>
       {actionError && <ErrorLine className="ex-header-err ex-action-err" failure={actionError} />}
       <SettingsDrawer open={settingsOpen} close={closeSettings} status={status} system={system} refreshSystem={refreshSystem} />

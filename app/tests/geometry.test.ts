@@ -273,6 +273,16 @@ test("the light: maximised or full screen on the edge's monitor is full strength
   assert.equal(under.strength, 1);
 });
 
+test("the light comes from the display's very end: its gap is the window's distance from the edge", () => {
+  // The owner (round 6): the light seemed to start somewhere before the display's end. It is
+  // drawn at the edge itself, this far beyond the window's side.
+  assert.equal(heatFor(win(2560 - 1240, 300), DESK, RIGHT)!.gap, 0);
+  assert.equal(heatFor(win(2560 - 1240 - 300, 300), DESK, RIGHT)!.gap, 300);
+  assert.equal(heatFor(win(2000, 300), DESK, RIGHT)!.gap, 0, "hanging over it");
+  assert.equal(heatFor({ left: -8, top: -8, right: 2568, bottom: 1400 }, DESK, RIGHT)!.gap, 0, "maximised");
+  assert.equal(heatFor(win(-1920 + 200, 500), DESK, LEFT)!.gap, 200);
+});
+
 test("the light: a window hanging over the edge is full strength", () => {
   assert.equal(heatFor(win(2000, 300), DESK, RIGHT)!.strength, 1);
 });

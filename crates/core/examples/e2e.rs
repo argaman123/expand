@@ -57,7 +57,7 @@ async fn client(ip: &str, seconds: u64) {
         timer.cancel();
     });
 
-    if let Some(peer) = run(vec![addr], &cfg, &mut viewer, &tx, cancel, &|_| {}, Some(CODE)).await {
+    if let Some(peer) = run(vec![addr], &cfg, &mut viewer, &tx, cancel, &|_| {}, Some(CODE), false).await {
         println!("saving peer (sunshine_paired = {})", peer.sunshine_paired);
         cfg.current = Some(cfg.upsert_peer(peer));
         cfg.save(&path).expect("save settings");

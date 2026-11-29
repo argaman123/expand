@@ -29,7 +29,7 @@ pub fn find_exe() -> Option<PathBuf> {
 
 /// The PC's own choices for the stream, each said either way so Moonlight's saved ones never
 /// decide: the Mac scrolls the other way round (Reverse scrolling), and the Mac's sound plays on
-/// the PC (Mac sound). Both on by default, as the settings are.
+/// the PC (Share sound). Both on by default, as the settings are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefs {
     pub reverse_scroll: bool,
@@ -61,7 +61,7 @@ pub fn stream_args(host: &str, s: &StreamSettings, prefs: Prefs) -> Vec<String> 
         "stream", host, APP_NAME,
         "--resolution", &format!("{}x{}", s.width, s.height),
         "--fps", &s.fps.to_string(),
-        "--bitrate", &s.bitrate_kbps.to_string(),
+        "--bitrate", &s.quality.bitrate_kbps(s.width, s.height, s.fps).to_string(),
         "--display-mode", "windowed",
         "--absolute-mouse",
         "--capture-system-keys", "never",
@@ -440,10 +440,41 @@ pub mod hidden {
                 CreateProcessW(None, PWSTR(wide.as_mut_ptr()), None, None, how.log, flags, env, None, &startup, &mut info)
                     .map_err(|e| std::io::Error::other(e.message()))?;
                 drop(OwnedHandle::from_raw_handle(info.hThread.0));
+                Self::tie_to_app(info.hProcess);
                 let child = Child { process: Arc::new(OwnedHandle::from_raw_handle(info.hProcess.0)), pid: info.dwProcessId };
                 // Our copy of the writing end goes, so the log ends when the child does.
                 let log = pipe.map(|(read, _write)| std::fs::File::from(read));
                 Ok((child, log))
+            }
+        }
+
+        /// Moonlight ends with the app, however the app ends: in a job that closes with it. Before,
+        /// an app that was ended by force (an update installing, a crash) left Moonlight up, and
+        /// each one later showed "connection terminated" when the Mac's side went (live tests,
+        /// 2026-11-26: three such windows on the PC). Best effort: without the job it runs as before.
+        fn tie_to_app(process: windows::Win32::Foundation::HANDLE) {
+            use std::sync::OnceLock;
+            use windows::Win32::System::JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            };
+            // Made once and never closed: Windows closes it when the app's process goes.
+            static JOB: OnceLock<Option<isize>> = OnceLock::new();
+            let job = *JOB.get_or_init(|| unsafe {
+                let job = CreateJobObjectW(None, None).ok()?;
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &limits as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+                .ok()?;
+                Some(job.0 as isize)
+            });
+            if let Some(job) = job {
+                let _ = unsafe { AssignProcessToJobObject(windows::Win32::Foundation::HANDLE(job as *mut core::ffi::c_void), process) };
             }
         }
 
@@ -489,10 +520,10 @@ pub mod hidden {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::WindowMode;
+    use crate::config::{Quality, WindowMode};
 
     fn settings(mode: WindowMode) -> StreamSettings {
-        StreamSettings { width: 2560, height: 1440, fps: 60, bitrate_kbps: 30000, window_mode: mode, monitor: None }
+        StreamSettings { width: 2560, height: 1440, fps: 60, quality: Quality::High, window_mode: mode, monitor: None }
     }
 
     #[test]
@@ -501,13 +532,28 @@ mod tests {
             stream_args("192.168.1.50", &settings(WindowMode::Windowed), Prefs { reverse_scroll: false, sound_here: true }),
             [
                 "stream", "192.168.1.50", "Desktop",
-                "--resolution", "2560x1440", "--fps", "60", "--bitrate", "30000",
+                "--resolution", "2560x1440", "--fps", "60", "--bitrate", "30966",
                 "--display-mode", "windowed",
                 "--absolute-mouse", "--capture-system-keys", "never",
                 "--no-reverse-scroll-direction",
                 "--no-audio-on-host", "--no-mute-on-focus-loss",
             ]
         );
+    }
+
+    /// The bitrate Moonlight is asked for comes from the quality level, for the resolution and
+    /// frame rate streamed.
+    #[test]
+    fn the_bitrate_follows_the_quality_resolution_and_frame_rate() {
+        let prefs = Prefs { reverse_scroll: true, sound_here: true };
+        let bitrate = |s: StreamSettings| {
+            let args = stream_args("h", &s, prefs);
+            let at = args.iter().position(|a| a == "--bitrate").unwrap();
+            args[at + 1].clone()
+        };
+        let light = StreamSettings { quality: Quality::Light, ..settings(WindowMode::Windowed) };
+        assert_eq!(bitrate(light.clone()), "11059");
+        assert_eq!(bitrate(StreamSettings { width: 1920, height: 1080, fps: 30, quality: Quality::High, ..light }), "8709");
     }
 
     /// Reverse scrolling (the PC's setting, on by default): the Mac scrolls the other way round in
@@ -521,7 +567,7 @@ mod tests {
         assert!(off.contains(&"--no-reverse-scroll-direction".to_string()));
     }
 
-    /// Mac sound (the PC's setting, on by default): the Mac's sound plays on the PC, also while
+    /// Share sound (the PC's setting, on by default): the Mac's sound plays on the PC, also while
     /// another window is in front; off, it stays on the Mac. Said either way, as above.
     #[test]
     fn the_macs_sound_plays_where_the_setting_says() {
@@ -682,6 +728,51 @@ mod tests {
             let _ = CloseHandle(process);
         }
         assert!(ended, "the process was left running");
+    }
+
+    /// Run as the "app" by the test below: starts a long program hidden, says its id, and waits
+    /// to be ended by force (so nothing of ours gets to stop the program).
+    #[cfg(windows)]
+    #[test]
+    fn job_probe_app() {
+        if std::env::var_os("EXPAND_JOB_PROBE").is_none() {
+            return;
+        }
+        let args: Vec<String> = ["/c", "ping", "-n", "60", "127.0.0.1"].iter().map(|a| a.to_string()).collect();
+        let child = hidden::Child::spawn(&cmd_exe(), &args).unwrap();
+        println!("probe-pid {}", child.pid());
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    /// The app ended by force (an update, a crash, Task Manager): what it started hidden ends
+    /// too, never left behind to show "connection terminated" later (2026-11-26).
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_process_ends_with_the_app_however_the_app_ends() {
+        use std::io::BufRead;
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+        let mut app = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "moonlight::tests::job_probe_app", "--nocapture", "--test-threads=1"])
+            .env("EXPAND_JOB_PROBE", "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = std::io::BufReader::new(app.stdout.take().unwrap());
+        let pid: u32 = out
+            .lines()
+            .map_while(Result::ok)
+            // Mid-line: the test runner has already written "test ... " before it.
+            .find_map(|l| l.split("probe-pid ").nth(1).and_then(|p| p.trim().parse().ok()))
+            .expect("the app said its program's id");
+        let program = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.unwrap();
+        app.kill().unwrap(); // TerminateProcess: no drop, no cleanup of ours runs
+        let _ = app.wait();
+        let ended = unsafe { WaitForSingleObject(program, 3000) } == WAIT_OBJECT_0;
+        unsafe {
+            let _ = CloseHandle(program);
+        }
+        assert!(ended, "the program outlived the app");
     }
 
     /// A PE header with this machine type.

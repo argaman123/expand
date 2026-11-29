@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Button, Spinner } from "@fluentui/react-components";
-import { displayStart, displayStop, type DisplayMode, type Status } from "../api";
+import { placeholderShows } from "./phase";
+import { displayStart, displayStop, mirrorStart, type DisplayMode, type Status } from "../api";
 import "./placeholder.css";
 
 /** Follows a Tauri event while mounted. */
@@ -29,17 +30,18 @@ export function Placeholder({ status }: { status: Status | null }) {
   const mode = useEventValue<DisplayMode | null>("display-mode", null);
   const viewer = useEventValue<boolean>("display-viewer", false);
   const [error, setError] = useState<string | null>(null);
-  const failed = status?.state === "failed";
+  const shows = placeholderShows(status?.state, viewer);
   useEffect(() => setError(null), [status?.state]);
 
   const retry = () => {
     setError(null);
-    displayStart().catch((e) => setError(String(e)));
+    // A failed Mirror starts again as a Mirror.
+    (status?.mirror ? mirrorStart() : displayStart()).catch((e) => setError(String(e)));
   };
 
   return (
     <div className={`ex-ph${mode?.full_screen ? " ex-ph-full" : ""}`} aria-live="polite">
-      {viewer ? null : failed ? (
+      {shows === "nothing" ? null : shows === "failed" ? (
         <div className="ex-ph-fail">
           <span className="ex-ph-part">{status?.part ?? "Display"}</span>
           <span className="ex-ph-reason">{error ?? status?.reason ?? "failed"}</span>

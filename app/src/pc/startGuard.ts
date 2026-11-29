@@ -24,7 +24,7 @@ export async function showDisplayOn(status: Status, n: number): Promise<void> {
   if (!claimStart()) return;
   try {
     await saveSettings({
-      width: s.width, height: s.height, fps: s.fps, bitrate_mbps: s.bitrate_mbps, window_mode: s.window_mode, monitor: n, monitor_picked: true,
+      width: s.width, height: s.height, fps: s.fps, quality: s.quality, window_mode: s.window_mode, monitor: n, monitor_picked: true,
     });
     await displayStart();
   } finally {

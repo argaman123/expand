@@ -11,6 +11,7 @@ pub mod share;
 pub mod side;
 pub mod layout;
 pub mod clipboard;
+pub mod drag;
 pub mod language;
 pub mod sharelog;
 pub mod trace;

@@ -26,6 +26,10 @@ mod libei;
 #[cfg(target_os = "macos")]
 mod macos;
 
+/// Key repeat for macOS, apart so it is tested everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod repeat;
+
 /// fallback input emulation (logs events)
 mod dummy;
 mod error;

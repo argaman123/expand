@@ -22,9 +22,7 @@ use keycode::{KeyMap, KeyMapping};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::{sync::Notify, task::JoinHandle};
 
 use super::error::MacOSEmulationCreationError;
 
@@ -35,8 +33,8 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 pub(crate) struct MacOSEmulation {
     /// global event source for all events
     event_source: CGEventSource,
-    /// task handle for key repeats
-    repeat_task: Option<JoinHandle<()>>,
+    /// the held key's repeat (Expand: a stop that cannot be missed, see `repeat.rs`)
+    key_repeat: crate::repeat::KeyRepeat,
     /// current state of the mouse buttons (tracked by evdev button code)
     pressed_buttons: HashSet<u32>,
     /// button previously pressed (evdev button code)
@@ -47,8 +45,6 @@ pub(crate) struct MacOSEmulation {
     button_click_state: i64,
     /// current modifier state
     modifier_state: Rc<Cell<XMods>>,
-    /// notify to cancel key repeats
-    notify_repeat_task: Arc<Notify>,
     /// cached key for `natural_scroll_enabled`
     natural_scroll_key: CFString,
 }
@@ -93,8 +89,7 @@ impl MacOSEmulation {
             previous_button: None,
             previous_button_click: None,
             button_click_state: 0,
-            repeat_task: None,
-            notify_repeat_task: Arc::new(Notify::new()),
+            key_repeat: crate::repeat::KeyRepeat::default(),
             modifier_state: Rc::new(Cell::new(XMods::empty())),
             natural_scroll_key: CFString::new("com.apple.swipescrolldirection"),
         })
@@ -111,47 +106,27 @@ impl MacOSEmulation {
         self.cancel_repeat_task().await;
         // initial key event
         key_event(self.event_source.clone(), key, 1, self.modifier_state.get());
-        // repeat task
+        // The repeat, and then the release with the correct CGKeyCode whether or not it
+        // repeated (@feschber's review request).
+        //
+        // Do NOT call update_modifiers here: `key` is a Mac CGKeyCode but
+        // update_modifiers expects a Linux evdev scancode, and the two
+        // codespaces collide (e.g. Mac LeftShift=56 == Linux KeyLeftAlt=56,
+        // Mac Down=125 == Linux KeyLeftMeta=125), corrupting modifier
+        // state for chords like Shift+Option+X or Cmd+Down. Modifier state
+        // is owned by the main consume() loop, which already calls
+        // update_modifiers with the correct Linux scancode on the real key
+        // release event from the client.
         let event_source = self.event_source.clone();
-        let notify = self.notify_repeat_task.clone();
         let modifiers = self.modifier_state.clone();
-        let repeat_task = tokio::task::spawn_local(async move {
-            let stop = tokio::select! {
-                _ = tokio::time::sleep(DEFAULT_REPEAT_DELAY) => false,
-                _ = notify.notified() => true,
-            };
-            if !stop {
-                loop {
-                    key_event(event_source.clone(), key, 1, modifiers.get());
-                    tokio::select! {
-                        _ = tokio::time::sleep(DEFAULT_REPEAT_INTERVAL) => {},
-                        _ = notify.notified() => break,
-                    }
-                }
-            }
-            // Always release the key with the correct CGKeyCode, regardless of
-            // whether the repeat loop ran. This matches @feschber's review
-            // request: "still release the key repeat task but with the correct
-            // code."
-            //
-            // Do NOT call update_modifiers here: `key` is a Mac CGKeyCode but
-            // update_modifiers expects a Linux evdev scancode, and the two
-            // codespaces collide (e.g. Mac LeftShift=56 == Linux KeyLeftAlt=56,
-            // Mac Down=125 == Linux KeyLeftMeta=125), corrupting modifier
-            // state for chords like Shift+Option+X or Cmd+Down. Modifier state
-            // is owned by the main consume() loop, which already calls
-            // update_modifiers with the correct Linux scancode on the real key
-            // release event from the client.
-            key_event(event_source.clone(), key, 0, modifiers.get());
+        // No await from here on: `modifiers` (an Rc) must not live across one (a Send future).
+        self.key_repeat.begin(DEFAULT_REPEAT_DELAY, DEFAULT_REPEAT_INTERVAL, move |down| {
+            key_event(event_source.clone(), key, down as u8, modifiers.get())
         });
-        self.repeat_task = Some(repeat_task);
     }
 
     async fn cancel_repeat_task(&mut self) {
-        if let Some(task) = self.repeat_task.take() {
-            self.notify_repeat_task.notify_waiters();
-            let _ = task.await;
-        }
+        self.key_repeat.stop().await;
     }
 }
 

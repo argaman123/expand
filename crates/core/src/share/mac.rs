@@ -1,11 +1,12 @@
 //! The Mac's side of mouse sharing: listens for the trusted PC and follows its mouse and
 //! keyboard. The decisions live in `follower`; this file only talks to macOS.
 
-use super::admit::{KnownPc, Slot};
+use super::admit::{AskBack, Cut, KnownPc, Slot};
 pub use super::admit::MacCommand;
 use super::channel::{mac_handshake_claiming, Admit, MacIdentity, INPUT_PORT};
 use super::follower::{bounce, Follower, MacDesk, Replay};
 use super::geometry::Area;
+use super::power::{Power, Rest};
 use super::wire::{Input, ToMac, ToPc};
 use crate::mouse::{Lent, MouseStatus};
 use async_trait::async_trait;
@@ -224,18 +225,50 @@ async fn open_input() -> Result<Replayer, String> {
     Ok(Replayer { desk: RealDesk { source }, replay })
 }
 
-/// Lets go of everything the follower holds down, when there is anything to let go of.
-async fn release(follower: &Follower, input: &mut Option<Replayer>) {
-    if let (true, Some(input)) = (follower.is_active(), input.as_mut()) {
-        input.replay.release_all().await;
+/// The connection ended, went silent or was replaced (or sharing stops): let go of every key,
+/// modifier and button replayed here, and so of a key's repeat, whatever the follower thinks
+/// ([`Follower::connection_gone`]).
+async fn release(follower: &mut Follower, input: &mut Option<Replayer>) {
+    match input.as_mut() {
+        Some(input) => follower.connection_gone(&mut input.replay).await,
+        None => *follower = Follower::default(),
     }
 }
 
 /// How often making the input replay is tried again while the PC wants it and it failed.
 const INPUT_RETRY: Duration = Duration::from_secs(3);
 
+/// Tells the PC why it is let go (when it is told anything), then closes its connection.
+async fn let_go(to_pc: &mut super::channel::Sender<tokio::io::WriteHalf<tokio::net::TcpStream>>, cut: Cut) {
+    if let Some(farewell) = cut.farewell() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), to_pc.send(&farewell)).await;
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), to_pc.close()).await;
+    crate::sharelog::line(cut.log_text());
+}
+
+/// How many times, and how often, the PC is asked back after a full wake: the Mac's Wi-Fi takes a
+/// few seconds to come back.
+const ASK_BACK_TRIES: u32 = 15;
+const ASK_BACK_EVERY: Duration = Duration::from_secs(2);
+
+/// Asks the PC connected when the Mac went to sleep to connect again, so it does not wait out its
+/// slow tries (the "please connect" a user's Connect on the Mac sends).
+fn ask_back(back: AskBack, me: String) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_local(async move {
+        let answer = crate::link::request::keep_asking(&[back.at], &me, &back.token, ASK_BACK_TRIES, ASK_BACK_EVERY).await;
+        crate::sharelog::line(match answer {
+            Ok(true) => format!("awake: asked {} to connect again", back.pc),
+            Ok(false) => format!("awake: {} turned down the request to connect again", back.pc),
+            Err(e) => format!("awake: could not ask {} to connect again ({e})", back.pc),
+        });
+    })
+}
+
 enum Event {
     Arrived(Connection, String, std::net::IpAddr),
+    /// The Mac is going to sleep, or woke fully.
+    Power,
     Pcs,
     Message(Option<std::io::Result<ToMac>>),
     Command(MacCommand),
@@ -293,23 +326,29 @@ async fn serve(
     let listener = TcpListener::bind(("0.0.0.0", INPUT_PORT))
         .await
         .map_err(|e| format!("port {INPUT_PORT} is in use ({e})"))?;
-    serve_on(listener, settings, status, cancel, commands).await;
+    super::power::watch_system();
+    serve_on(listener, settings, status, cancel, commands, super::power::hub()).await;
     Ok(())
 }
 
 /// The server on a listener already bound (the Mac's is always `INPUT_PORT`; tests use another),
-/// until cancelled.
+/// until cancelled. `rest`: the Mac's sleep and wake (`power::hub()`; tests use their own).
 async fn serve_on(
     listener: TcpListener,
     settings: &MacSettings,
     status: &watch::Sender<MouseStatus>,
     cancel: &CancellationToken,
     commands: &mut Option<mpsc::UnboundedReceiver<MacCommand>>,
+    rest: &'static Rest,
 ) {
     // Made when the PC first uses the mouse.
     let mut input: Option<Replayer> = None;
     let mut input_tried: Option<tokio::time::Instant> = None;
     status.send_replace(MouseStatus::Connecting);
+    // The Mac's sleep: the PC is let go as it sleeps, and nobody is let in, dark wakes included,
+    // until it wakes fully (`power`). The Mac waits for this server's goodbye before sleeping.
+    let _listening = rest.listening();
+    let mut sleep = rest.subscribe();
 
     // Connections are accepted and authenticated in the background, so a stranger stalling the
     // handshake, or a PC that vanished without closing its connection, never keeps the real PC
@@ -317,14 +356,27 @@ async fn serve_on(
     let (arrived_tx, mut arrived) = tokio::sync::mpsc::channel::<(Connection, String, std::net::IpAddr)>(4);
     let mut pcs = settings.pcs.clone();
     let slot = Rc::new(RefCell::new(Slot::new(pcs.borrow_and_update().clone())));
+    // Started while the Mac sleeps (a restart in a dark wake): asleep from the first.
+    // Copied out first: the hub takes its own lock before this one (`Rest::will_sleep`).
+    let now = *sleep.borrow_and_update();
+    if let Power::Asleep(n) = now {
+        slot.borrow_mut().sleep();
+        rest.let_go(n);
+    }
     let me = settings.me.clone();
     let door = slot.clone();
     let latest = settings.pcs.clone();
     let acceptor = tokio::task::spawn_local(async move {
         loop {
             let Ok((stream, remote)) = listener.accept().await else { continue };
+            // Asleep: turned away before a word, so no handshake completes in a dark wake.
+            if door.borrow().asleep() {
+                crate::sharelog::line(format!("turned away a connection from {}: this Mac is asleep", remote.ip()));
+                continue;
+            }
             let _ = stream.set_nodelay(true);
             let (arrived_tx, me, door, latest) = (arrived_tx.clone(), me.clone(), door.clone(), latest.clone());
+            let mut asleep = rest.subscribe();
             tokio::task::spawn_local(async move {
                 // The door only checks; the slot is claimed once the PC has proved it holds
                 // the token, before its connection reaches the loop, so a second PC proving
@@ -343,10 +395,15 @@ async fn serve_on(
                     }
                     Ok(())
                 };
-                let handshake =
-                    tokio::time::timeout(Duration::from_secs(5), mac_handshake_claiming(stream, &me, ask, take)).await;
+                // A handshake under way when the Mac starts going to sleep is dropped there: the
+                // sleep is looked at first, so nothing is claimed once it has begun.
+                let handshake = tokio::select! {
+                    biased;
+                    _ = asleep.wait_for(|p| p.is_asleep()) => None,
+                    h = tokio::time::timeout(Duration::from_secs(5), mac_handshake_claiming(stream, &me, ask, take)) => Some(h),
+                };
                 match handshake {
-                    Ok(Ok(((from_pc, to_pc), id))) => {
+                    Some(Ok(Ok(((from_pc, to_pc), id)))) => {
                         if arrived_tx.send(((from_pc.into_queue::<ToMac>(), to_pc), id.clone(), remote.ip())).await.is_err() {
                             if let Some(id) = claimed.borrow_mut().take() {
                                 door.borrow_mut().abandon(&id);
@@ -377,6 +434,10 @@ async fn serve_on(
     let mut clip_id = 0u64;
     let mut clip_tick = tokio::time::interval(Duration::from_millis(400));
     let mut outbox: std::collections::VecDeque<ToPc> = std::collections::VecDeque::new();
+    // Asking the PC back after a full wake, while that goes on.
+    let mut asking: Option<tokio::task::JoinHandle<()>> = None;
+    // A sleep the PC has been let go for: the Mac is told once everything is released.
+    let mut slept: Option<u64> = None;
     loop {
         let clipboard_on = clipboard.is_some() && slot.borrow().clipboard_allowed();
         let now_pace = slot.borrow().pace();
@@ -387,6 +448,7 @@ async fn serve_on(
         let event = tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
+            Ok(()) = sleep.changed() => Event::Power,
             m = next_message(&mut current) => Event::Message(m),
             Some(command) = next_command(commands) => Event::Command(command),
             Some((connection, id, from)) = arrived.recv() => Event::Arrived(connection, id, from),
@@ -396,18 +458,58 @@ async fn serve_on(
             _ = std::future::ready(()), if !outbox.is_empty() && current.is_some() => Event::SendPiece,
         };
         let gone = match event {
+            // Through the door just before the Mac began to sleep: told so, and let go.
+            Event::Arrived((_, mut to_pc), id, _) if slot.borrow().asleep() => {
+                slot.borrow_mut().abandon(&id);
+                let_go(&mut to_pc, Cut::Sleep).await;
+                false
+            }
             Event::Arrived(connection, id, from) => {
+                // Whoever was being asked back is here (or another PC is).
+                if let Some(task) = asking.take() {
+                    task.abort();
+                }
+                if current.is_some() {
+                    crate::sharelog::line("PC connection replaced by a new one from the PC");
+                }
                 crate::sharelog::line("PC connected");
+                crate::drag::deliver(crate::drag::MacEvent::PcGone);
                 slot.borrow_mut().arrived(&id);
                 slot.borrow_mut().came_from(from);
                 // Whatever the old connection was doing is over.
-                release(&follower, &mut input).await;
+                release(&mut follower, &mut input).await;
                 follower = Follower::default();
                 outbox.clear();
                 current = Some(connection);
                 last_heard = tokio::time::Instant::now();
                 status.send_replace(slot.borrow().status());
                 false
+            }
+            Event::Power => {
+                let now = *sleep.borrow_and_update();
+                match now {
+                    Power::Asleep(n) => {
+                        if let Some(task) = asking.take() {
+                            task.abort();
+                        }
+                        let cut = slot.borrow_mut().sleep();
+                        if let (Some(cut), Some((_, to_pc))) = (cut, current.as_mut()) {
+                            let_go(to_pc, cut).await;
+                        }
+                        crate::sharelog::line("going to sleep: nobody is let in until this Mac wakes fully");
+                        // Told once the connection's keys and buttons are let go, below.
+                        slept = Some(n);
+                        current.is_some()
+                    }
+                    Power::Awake => {
+                        let back = slot.borrow_mut().wake();
+                        crate::sharelog::line("awake: PCs are let in again");
+                        if let Some(back) = back {
+                            asking = Some(ask_back(back, settings.me.id.clone()));
+                        }
+                        false
+                    }
+                }
             }
             Event::Pcs => {
                 slot.borrow_mut().set_pcs(pcs.borrow_and_update().clone());
@@ -419,14 +521,7 @@ async fn serve_on(
                 let cut = slot.borrow_mut().command(command);
                 if let (Some(cut), Some((_, to_pc))) = (cut, current.as_mut()) {
                     // Restart says nothing: the PC takes it for a lost network and comes back.
-                    if let Some(farewell) = cut.farewell() {
-                        let _ = tokio::time::timeout(Duration::from_secs(1), to_pc.send(&farewell)).await;
-                    }
-                    let _ = tokio::time::timeout(Duration::from_secs(1), to_pc.close()).await;
-                    crate::sharelog::line(match cut {
-                        super::admit::Cut::Disconnect => "told the PC to disconnect",
-                        super::admit::Cut::Drop => "dropped the PC's connection to restart it",
-                    });
+                    let_go(to_pc, cut).await;
                 }
                 cut.is_some()
             }
@@ -436,6 +531,7 @@ async fn serve_on(
                 let answer = match message {
                     ToMac::Ping => Some(ToPc::Pong),
                     ToMac::Bye => {
+                        crate::sharelog::line("PC said goodbye");
                         over = true;
                         None
                     }
@@ -443,7 +539,7 @@ async fn serve_on(
                         let went_off = slot.borrow_mut().set_uses(crate::mouse::Uses { mouse, clipboard: clip, display, ctrl_as_cmd });
                         if went_off {
                             // Mouse off stops everything on the connection.
-                            release(&follower, &mut input).await;
+                            release(&mut follower, &mut input).await;
                             follower = Follower::default();
                             outbox.clear();
                         }
@@ -476,6 +572,15 @@ async fn serve_on(
                         }
                         None
                     }
+                    // Files dragged onto the display window: the drag runner follows them, with
+                    // or without the mouse or the clipboard in use.
+                    ToMac::Drag(message) => {
+                        if !matches!(message, crate::drag::DragMsg::Move { .. } | crate::drag::DragMsg::Piece { .. }) {
+                            crate::sharelog::line(format!("drag: from the PC, {}", message.kind()));
+                        }
+                        crate::drag::deliver(crate::drag::MacEvent::Pc(message));
+                        None
+                    }
                     other if slot.borrow().replay_allowed() => match input.as_mut() {
                         Some(input) => follower.handle(other, &mut input.desk, &mut input.replay).await.map(ToPc::HandBack),
                         // No permission: the pointer goes straight back to the PC, and anything
@@ -486,7 +591,11 @@ async fn serve_on(
                 };
                 match (answer, current.as_mut()) {
                     (Some(answer), Some((_, to_pc))) => {
-                        over || !matches!(tokio::time::timeout(Duration::from_secs(1), to_pc.send(&answer)).await, Ok(Ok(())))
+                        let sent = matches!(tokio::time::timeout(Duration::from_secs(1), to_pc.send(&answer)).await, Ok(Ok(())));
+                        if !sent {
+                            crate::sharelog::line("PC connection ended: an answer to the PC could not be sent");
+                        }
+                        over || !sent
                     }
                     _ => over,
                 }
@@ -497,6 +606,11 @@ async fn serve_on(
             }
             // A PC that went quiet (asleep, off the network) has let go, whatever it last sent.
             Event::Check => {
+                // Asleep with the process running (a dark wake, or a full wake the system did
+                // not announce): looked at again.
+                if slot.borrow().asleep() {
+                    super::power::recheck(rest);
+                }
                 // A permission granted meanwhile takes effect without reconnecting.
                 let due = input_tried.is_none_or(|at| at.elapsed() >= INPUT_RETRY);
                 if slot.borrow().wants_input() && input.is_none() && due {
@@ -507,7 +621,11 @@ async fn serve_on(
                         status.send_replace(slot.borrow().status());
                     }
                 }
-                current.is_some() && last_heard.elapsed() > pace.silence
+                let silent = current.is_some() && last_heard.elapsed() > pace.silence;
+                if silent {
+                    crate::sharelog::line(format!("PC connection ended: the PC went silent ({} s)", last_heard.elapsed().as_secs()));
+                }
+                silent
             }
             Event::ClipboardCheck => {
                 if let Some(local) = clipboard.as_mut() {
@@ -534,16 +652,25 @@ async fn serve_on(
         };
         if gone {
             current = None;
+            crate::drag::deliver(crate::drag::MacEvent::PcGone);
             slot.borrow_mut().left();
             outbox.clear();
-            release(&follower, &mut input).await;
+            release(&mut follower, &mut input).await;
             follower = Follower::default();
             // Back to waiting for a PC.
             status.send_replace(slot.borrow().status());
         }
+        // The PC is let go and nothing is held down: the Mac may sleep.
+        if let Some(n) = slept.take() {
+            rest.let_go(n);
+        }
+    }
+    if let Some(task) = asking.take() {
+        task.abort();
     }
     // Shutting down mid-use: nothing may stay held down.
-    release(&follower, &mut input).await;
+    crate::drag::deliver(crate::drag::MacEvent::PcGone);
+    release(&mut follower, &mut input).await;
     if let Some(mut input) = input {
         input.replay.emulation.terminate().await;
     }
@@ -567,6 +694,8 @@ mod tests {
         commands: mpsc::UnboundedSender<MacCommand>,
         cancel: CancellationToken,
         _pcs: watch::Sender<Vec<KnownPc>>,
+        /// This server's own sleep and wake.
+        rest: &'static Rest,
     }
 
     /// The Mac's server on a port of its own, knowing one PC (`pc-1`). Call inside a LocalSet.
@@ -583,11 +712,12 @@ mod tests {
         let (status_tx, status) = watch::channel(MouseStatus::Off);
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
+        let rest: &'static Rest = Box::leak(Box::default());
         tokio::task::spawn_local(async move {
             let mut rx = Some(rx);
-            serve_on(listener, &settings, &status_tx, &stop, &mut rx).await;
+            serve_on(listener, &settings, &status_tx, &stop, &mut rx, rest).await;
         });
-        Server { port, status, commands, cancel, _pcs: pcs_tx }
+        Server { port, status, commands, cancel, _pcs: pcs_tx, rest }
     }
 
     async fn wait_for(rx: &mut watch::Receiver<MouseStatus>, want: impl Fn(&MouseStatus) -> bool) {
@@ -702,6 +832,51 @@ mod tests {
                 wait_for(&mut mac.status, |s| matches!(s, MouseStatus::Connected { rtt_ms: None, .. })).await;
                 to_mac.send(&ToMac::Latency { ms: 14 }).await.unwrap();
                 wait_for(&mut mac.status, |s| matches!(s, MouseStatus::Connected { rtt_ms: Some(14), .. })).await;
+                mac.cancel.cancel();
+            })
+            .await;
+    }
+
+    // Owner 2026-11-29: as the Mac goes to sleep the PC is told so and let go, and nobody gets in
+    // (dark wakes included) until it wakes fully.
+    #[tokio::test]
+    async fn going_to_sleep_tells_the_pc_and_lets_nobody_in_until_a_full_wake() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut mac = server().await;
+                let (mut from_mac, _to_mac) = connect(mac.port).await;
+                wait_for(&mut mac.status, |s| matches!(s, MouseStatus::Connected { uses: Some(_), .. })).await;
+                // The system waits on its own thread, as IOKit's callback does.
+                let rest = mac.rest;
+                let sleeping = std::thread::spawn(move || rest.will_sleep(Duration::from_secs(3)));
+                let heard = until_closed(&mut from_mac).await;
+                assert_eq!(heard.last(), Some(&ToPc::Asleep), "{heard:?}");
+                assert!(tokio::task::spawn_blocking(move || sleeping.join().unwrap()).await.unwrap(), "let go in time");
+                wait_for(&mut mac.status, |s| *s == MouseStatus::Connecting).await;
+                // A dark wake: the system is up, the displays are not. No handshake completes.
+                assert!(mac.rest.powered_on());
+                assert!(!mac.rest.check_wake(|_| false));
+                let stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, mac.port)).await.unwrap();
+                assert!(pc_handshake(stream, "pc-1", TOKEN).await.is_err(), "let in while asleep");
+                // Awake for real: let in again.
+                assert!(mac.rest.check_wake(|_| true));
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let (_from_mac, _to_mac) = connect(mac.port).await;
+                wait_for(&mut mac.status, |s| matches!(s, MouseStatus::Connected { .. })).await;
+                mac.cancel.cancel();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn going_to_sleep_with_nobody_connected_is_let_go_at_once() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mac = server().await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let rest = mac.rest;
+                let in_time = tokio::task::spawn_blocking(move || rest.will_sleep(Duration::from_secs(3))).await.unwrap();
+                assert!(in_time);
                 mac.cancel.cancel();
             })
             .await;

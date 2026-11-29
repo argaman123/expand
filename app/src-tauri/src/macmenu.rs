@@ -90,6 +90,7 @@ fn short(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::state::{PeerDto, SettingsDto};
+    use expand_core::config::Quality;
 
     fn pc(key: &str, name: &str, connected: bool) -> PeerDto {
         PeerDto {
@@ -113,7 +114,7 @@ mod tests {
             peer_name: Some("DESKTOP-PC".into()),
             peer_host: Some("192.168.1.10".into()),
             paired: true,
-            settings: SettingsDto { width: 2560, height: 1440, fps: 60, bitrate_mbps: 30, window_mode: "windowed".into(), monitor: None },
+            settings: SettingsDto { width: 2560, height: 1440, fps: 60, quality: Quality::High, window_mode: "windowed".into(), monitor: None },
             config_error: None,
             mouse_sharing: true,
             mac_side: "right",
@@ -132,11 +133,12 @@ mod tests {
             start_display_on_connect: false,
             ctrl_as_cmd: true,
             reverse_scroll: true,
-            mac_sound: true,
+            share_sound: true,
             peer_addresses: Vec::new(),
             latency_ms: None,
             viewer_monitor: None,
             display: None,
+            mirror: false,
         }
     }
 

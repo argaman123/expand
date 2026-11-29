@@ -26,6 +26,10 @@ pub enum MouseStatus {
     },
     /// The network was lost; retrying.
     Lost(String),
+    /// PC side: the Mac said it is going to sleep. Not connected; tried again only slowly, or at
+    /// once when the Mac asks (it woke) or the user connects. Unlike `Lost` it stays as it is
+    /// while the tries fail: no "connecting" in between.
+    Asleep,
     Ended(EndReason),
 }
 
@@ -65,6 +69,10 @@ pub struct Toggles {
     pub ctrl_as_cmd: bool,
     /// The wheel scrolls the Mac the other way round (`wire::Input::scrolled`).
     pub reverse_scroll: bool,
+    /// The display is a mirror (Mirror mode): the Mac is used through the display window, so the
+    /// pointer does not cross the edge. Everything else stays as `mouse` and the others say,
+    /// and the Mac is told nothing new. Never saved: it lasts as long as the mirror.
+    pub mirror: bool,
 }
 
 /// What a running PC connection follows without reconnecting: what is shared, where the Mac
@@ -89,12 +97,20 @@ pub struct MouseManager {
     status: watch::Sender<MouseStatus>,
     #[cfg_attr(not(windows), allow(dead_code))]
     live: watch::Sender<Live>,
+    /// Cuts short the PC's wait before its next try (`share::pc::run`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    retry_now: std::sync::Arc<tokio::sync::Notify>,
     running: Option<(MouseRole, CancellationToken, JoinHandle<()>)>,
 }
 
 impl Default for MouseManager {
     fn default() -> Self {
-        MouseManager { status: watch::channel(MouseStatus::Off).0, live: watch::channel(Live::default()).0, running: None }
+        MouseManager {
+            status: watch::channel(MouseStatus::Off).0,
+            live: watch::channel(Live::default()).0,
+            retry_now: std::sync::Arc::default(),
+            running: None,
+        }
     }
 }
 
@@ -112,7 +128,10 @@ impl MouseManager {
     }
 
     /// Runs sharing in this role. A role with the same identity that is already running is not
-    /// restarted: what it follows live (toggles, placement, stream size) is pushed to it.
+    /// restarted: what it follows live (toggles, placement, stream size) is pushed to it, and
+    /// while it has lost the Mac it tries again at once (the user connecting, or the Mac asking
+    /// to be connected, never waits out the longer waits between tries, nor those while the Mac
+    /// sleeps).
     pub async fn start(&mut self, role: MouseRole) {
         #[cfg(windows)]
         {
@@ -120,6 +139,9 @@ impl MouseManager {
             self.live.send_replace(settings.live());
         }
         if self.running.as_ref().is_some_and(|(current, _, task)| *current == role && !task.is_finished()) {
+            if matches!(self.status(), MouseStatus::Lost(_) | MouseStatus::Asleep) {
+                self.retry_now.notify_waiters();
+            }
             return;
         }
         self.stop().await;
@@ -129,7 +151,7 @@ impl MouseManager {
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let worker = role.clone();
         #[cfg(windows)]
-        let live = self.live.subscribe();
+        let (live, retry_now) = (self.live.subscribe(), self.retry_now.clone());
         std::thread::spawn(move || {
             let guard_status = status.clone();
             let guard_cancel = stop.clone();
@@ -137,11 +159,11 @@ impl MouseManager {
                 move || {
                     let (worker, status, stop) = (worker.clone(), status.clone(), stop.clone());
                     #[cfg(windows)]
-                    let live = live.clone();
+                    let (live, retry_now) = (live.clone(), retry_now.clone());
                     async move {
                         match worker {
                             #[cfg(windows)]
-                            MouseRole::Pc(settings) => crate::share::pc::run(settings, live, status, stop).await,
+                            MouseRole::Pc(settings) => crate::share::pc::run(settings, live, status, stop, retry_now).await,
                             #[cfg(target_os = "macos")]
                             MouseRole::Mac(settings) => crate::share::mac::run(settings, status, stop).await,
                         }

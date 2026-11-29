@@ -92,11 +92,20 @@ impl<R: AsyncRead + Unpin + Send + 'static> Receiver<R> {
     /// Reads every frame in a task of its own and hands them over in order. `recv` on the
     /// queue can be raced in `select!` safely; reading frames directly cannot (a frame read
     /// half-way would be lost). The last item is the error that ended the connection.
+    ///
+    /// Dropping the queue ends the reading at once, so once the [`Sender`] is gone too the
+    /// connection closes and the other side hears that it ended. (The reading used to go on
+    /// until the next frame: a connection given up on for its silence stayed open on both
+    /// sides, unnoticed, and the Mac had kept 194 of them, 2026-11-29.)
     pub fn into_queue<T: DeserializeOwned + Send + 'static>(mut self) -> tokio::sync::mpsc::Receiver<io::Result<T>> {
         let (tx, rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
             loop {
-                let item = self.recv::<T>().await;
+                // A frame read half-way when the queue goes is not wanted by anyone.
+                let item = tokio::select! {
+                    item = self.recv::<T>() => item,
+                    _ = tx.closed() => break,
+                };
                 let failed = item.is_err();
                 if tx.send(item).await.is_err() || failed {
                     break;
@@ -436,6 +445,20 @@ mod tests {
         }
         drop(pc_out);
         assert!(queue.recv().await.unwrap().is_err(), "the end of the connection is reported");
+    }
+
+    // 2026-11-29: a connection given up on (its silence, or replaced by a newer one) stayed open,
+    // because the queue's reader kept its half until a frame came that never would. The other
+    // side never heard it end, and the Mac had 194 of them open.
+    #[tokio::test]
+    async fn giving_up_on_a_connection_closes_it_for_the_other_side() {
+        let ((mut pc_in, _pc_out), (mac_in, mac_out)) = connected().await;
+        let queue = mac_in.into_queue::<String>();
+        tokio::task::yield_now().await;
+        drop((queue, mac_out));
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(2), pc_in.recv::<String>()).await;
+        let ended = ended.expect("the PC hears the connection end, without a word from the Mac");
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[tokio::test]

@@ -4,12 +4,15 @@ import { useEffect, useState } from "react";
 
 export type Side = "left" | "right" | "top" | "bottom";
 export type WindowMode = "windowed" | "borderless";
+/** How good the Mac's display looks; the backend works out the bitrate from it, the resolution and
+ *  the frame rate. */
+export type Quality = "light" | "balanced" | "high" | "best";
 
 export type Settings = {
   width: number;
   height: number;
   fps: number;
-  bitrate_mbps: number;
+  quality: Quality;
   window_mode: WindowMode;
   monitor: number | null;
 };
@@ -75,7 +78,10 @@ export type Status = {
   ctrl_as_cmd?: boolean;
   /** PC: the wheel scrolls the Mac the other way round (missing from an older app). */
   reverse_scroll?: boolean;
-  mac_sound?: boolean;
+  share_sound?: boolean;
+  /** PC: the display that is starting or running is a Mirror (the Mac's screen in the window, the
+   *  mouse not crossing); missing from an older app. */
+  mirror?: boolean;
 };
 
 export type SystemInfo = {
@@ -92,7 +98,7 @@ export type SettingsInput = {
   width: number;
   height: number;
   fps: number;
-  bitrate_mbps: number;
+  quality: Quality;
   window_mode: WindowMode;
   monitor: number | null;
   /** The user picked `monitor` with this change (a monitor button): a restart goes there even
@@ -112,6 +118,9 @@ export const reconnectMac = () => invoke<void>("reconnect_mac");
 // display
 export const displayStart = () => invoke<void>("display_start");
 export const displayStop = () => invoke<void>("display_stop");
+/** Starts the display as a Mirror (switching a running extended display over); `displayStop`
+ *  ends it. */
+export const mirrorStart = () => invoke<void>("mirror_start");
 /** The display window (Windows only): fill a monitor (by number; the current one when null), go
  *  back to a window (on a monitor, by number; the current one when null), minimize. */
 export const displayFullScreen = (monitor: number | null = null) => invoke<void>("display_full_screen", { monitor });
@@ -147,7 +156,7 @@ export const setPlacement = (side: Side, monitor: number | null) => invoke<void>
 export const setStartDisplayOnConnect = (enabled: boolean) => invoke<void>("set_start_display_on_connect", { enabled });
 export const setCtrlAsCmd = (enabled: boolean) => invoke<void>("set_ctrl_as_cmd", { enabled });
 export const setReverseScroll = (enabled: boolean) => invoke<void>("set_reverse_scroll", { enabled });
-export const setMacSound = (enabled: boolean) => invoke<void>("set_mac_sound", { enabled });
+export const setShareSound = (enabled: boolean) => invoke<void>("set_share_sound", { enabled });
 /** The backend has no such command (one older than the switch calling it): Tauri's own rejection,
  *  `Command <name> not found`, and nothing else. */
 export const isMissingCommand = (e: unknown) => typeof e === "string" && /^Command [\w:|-]+ not found$/.test(e);

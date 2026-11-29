@@ -41,6 +41,7 @@ async fn drive(
     peer: &mut Peer,
     stream: &StreamSettings,
     mac_side: Side,
+    mirror: bool,
     viewer: &mut dyn ViewerEngine,
     state: &StateTx,
     cancel: &CancellationToken,
@@ -49,7 +50,7 @@ async fn drive(
     if let Err(e) = conn.send(Message::Arrangement { mac_side }).await {
         return failed("Connection", e.to_string());
     }
-    let start = Message::Start { width: stream.width, height: stream.height, fps: stream.fps };
+    let start = Message::Start { width: stream.width, height: stream.height, fps: stream.fps, mirror };
     if let Err(e) = conn.send(start).await {
         return failed("Connection", e.to_string());
     }
@@ -152,19 +153,21 @@ async fn drive(
 }
 
 /// Runs a session on an established link until it ends, then tears everything down.
-/// Returns the peer, with `sunshine_paired` updated.
+/// Returns the peer, with `sunshine_paired` updated. With `mirror` the Mac is asked to mirror
+/// its own screen onto the display (Mirror mode).
 pub async fn run_connected(
     mut conn: Connection,
     host: &str,
     mut peer: Peer,
     stream: &StreamSettings,
     mac_side: Side,
+    mirror: bool,
     viewer: &mut dyn ViewerEngine,
     state: &StateTx,
     cancel: CancellationToken,
 ) -> Peer {
     state.send_replace(State::Connecting);
-    let end = drive(&mut conn, host, &mut peer, stream, mac_side, viewer, state, &cancel).await;
+    let end = drive(&mut conn, host, &mut peer, stream, mac_side, mirror, viewer, state, &cancel).await;
 
     viewer.stop().await;
     if conn.send(Message::Stop).await.is_ok() {
@@ -176,8 +179,7 @@ pub async fn run_connected(
 }
 
 /// Connects to the Mac (pairing with `code` if there is no token yet) and runs a session.
-/// Returns the peer to store when anything about it changed.
-///
+/// Returns the peer to store when anything about it changed. `mirror`: see [`run_connected`].
 pub async fn run(
     addrs: Vec<SocketAddr>,
     cfg: &Config,
@@ -186,6 +188,7 @@ pub async fn run(
     cancel: CancellationToken,
     save_peer: &(dyn Fn(Peer) + Send + Sync),
     code: Option<&str>,
+    mirror: bool,
 ) -> Option<Peer> {
     state.send_replace(State::Connecting);
     let connected = tokio::select! {
@@ -226,6 +229,6 @@ pub async fn run(
     }
     let stream = peer.stream.clone();
     let mac_side = peer.placement.side;
-    let after = run_connected(conn, &host, peer, &stream, mac_side, viewer, state, cancel).await;
+    let after = run_connected(conn, &host, peer, &stream, mac_side, mirror, viewer, state, cancel).await;
     (cfg.current_peer() != Some(&after)).then_some(after)
 }

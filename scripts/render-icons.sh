@@ -2,13 +2,20 @@
 # Renders every Expand icon file from the SVG sources in design/icons:
 #
 #   icon.svg               the app icon on Apple's 1024 grid: the .icns and the bundle PNGs (via
-#                          `tauri icon`), the .ico's 48/64/256 (cropped to Windows' tighter
-#                          margins), the large Square*Logo, docs/images/icon.png, app/public/icon-mac.png
+#                          `tauri icon`), docs/images/icon.png, app/public/icon-mac.png
+#   icon-windows.svg       the same drawing filling the square, without a shadow: the .ico's
+#                          48/64/256 and the large Square*Logo
 #   icon-small.svg         the same icon redrawn for 16-40 px: the .ico's 16/20/24/32/40 (the PC's
 #                          tray loads one of these at the system's small-icon size), the small
 #                          Square*Logo and StoreLogo, and app/public/icon.png (the PC's title bars)
 #   tray-template.svg      the Mac's menu-bar template at 2x: icons/tray-template@2x.png (36 px)
 #   tray-template-1x.svg   the same for 1x screens: icons/tray-template.png (18 px)
+#   tray-idle.svg          icon-small.svg with the right half's colour taken out (grey): the PC's tray
+#                          icon while nothing is shared: icons/tray-idle.ico (16/20/24/32/40)
+#   tray-template-idle.svg, tray-template-1x-idle.svg
+#                          the Mac's template with the right half not filled (outline only), shown
+#                          while nothing is shared: icons/tray-template-idle@2x.png and
+#                          tray-template-idle.png
 #
 # Needs ImageMagick 7 with librsvg (`magick -list format | grep RSVG`; on the Mac
 # `brew install imagemagick librsvg`) and app/node_modules (`npm ci` in app/) for `tauri icon`.
@@ -41,10 +48,6 @@ render() {
   magick -background none -density "$(awk "BEGIN { print 96 * $px / $size }")" "RSVG:$src" \
     -resize "${px}x${px}!" -strip "PNG32:$out"
 }
-# Windows draws icons nearly edge to edge; Apple's grid leaves 100 of 1024 round the tile. This
-# crop keeps the tile's shadow and is square: the tile is 89% of it.
-WIN="48 56 928 928"
-
 # The bundle set: icon.icns and the PNGs, from a 1024 render.
 render "$SRC/icon.svg" 1024 "$TMP/icon-1024.png"
 (cd "$ROOT/app" && npx tauri icon "$TMP/icon-1024.png" -o "$TMP/tauri" > "$TMP/tauri.log" 2>&1) \
@@ -56,17 +59,24 @@ done
 # icon.ico: the small drawing up to 40 px, the full one, cropped, above.
 ico=()
 for px in 16 20 24 32 40; do render "$SRC/icon-small.svg" "$px" "$TMP/ico-$px.png"; ico+=("$TMP/ico-$px.png"); done
-for px in 48 64 256; do render "$SRC/icon.svg" "$px" "$TMP/ico-$px.png" "$WIN"; ico+=("$TMP/ico-$px.png"); done
+for px in 48 64 256; do render "$SRC/icon-windows.svg" "$px" "$TMP/ico-$px.png"; ico+=("$TMP/ico-$px.png"); done
 magick "${ico[@]}" "$OUT/icon.ico"
+
+# tray-idle.ico: the same sizes, the grey drawing.
+idle=()
+for px in 16 20 24 32 40; do render "$SRC/tray-idle.svg" "$px" "$TMP/idle-$px.png"; idle+=("$TMP/idle-$px.png"); done
+magick "${idle[@]}" "$OUT/tray-idle.ico"
 
 # Windows' Square*Logo and StoreLogo.
 for px in 30 44; do render "$SRC/icon-small.svg" "$px" "$OUT/Square${px}x${px}Logo.png"; done
 render "$SRC/icon-small.svg" 50 "$OUT/StoreLogo.png"
-for px in 71 89 107 142 150 284 310; do render "$SRC/icon.svg" "$px" "$OUT/Square${px}x${px}Logo.png" "$WIN"; done
+for px in 71 89 107 142 150 284 310; do render "$SRC/icon-windows.svg" "$px" "$OUT/Square${px}x${px}Logo.png"; done
 
 # The Mac's menu-bar template, 1x and 2x.
 render "$SRC/tray-template-1x.svg" 18 "$OUT/tray-template.png"
 render "$SRC/tray-template.svg" 36 "$OUT/tray-template@2x.png"
+render "$SRC/tray-template-1x-idle.svg" 18 "$OUT/tray-template-idle.png"
+render "$SRC/tray-template-idle.svg" 36 "$OUT/tray-template-idle@2x.png"
 
 # The README's icon and the app's in-window icons.
 render "$SRC/icon.svg" 512 "$ROOT/docs/images/icon.png"

@@ -102,12 +102,12 @@ pub async fn serve_gated(
                 let _ = conn.send(failed).await;
                 break;
             }
-            Event::Message(Some(Message::Start { width, height, fps })) if !running => {
+            Event::Message(Some(Message::Start { width, height, fps, mirror })) if !running => {
                 started = true;
                 state.send_replace(State::Connecting);
                 // Anything arriving while starting is a Stop or a lost link: abandon the start.
                 let outcome = tokio::select! {
-                    r = engines.start(width, height, fps) => Some(r),
+                    r = engines.start(width, height, fps, mirror) => Some(r),
                     _ = conn.recv() => None,
                 };
                 match outcome {

@@ -1,3 +1,5 @@
+import type { Quality } from "../api";
+
 export type Res = { w: number; h: number };
 
 const RESOLUTIONS: Res[] = [
@@ -7,12 +9,19 @@ const RESOLUTIONS: Res[] = [
   { w: 3840, h: 2160 },
 ];
 const FPS = [30, 60, 120];
-const BITRATES = [10, 20, 30, 40, 60, 80, 100];
 
 export const resKey = (r: Res) => `${r.w}x${r.h}`;
 export const resLabel = (r: Res) => `${r.w} × ${r.h}`;
 export const fpsLabel = (n: number) => `${n} fps`;
-export const rateLabel = (n: number) => `${n} Mbps`;
+
+/** The quality levels, from the lightest to the best: the slider's positions, in order. */
+export const QUALITIES: Quality[] = ["light", "balanced", "high", "best"];
+export const qualityLabel = (q: Quality) => q.charAt(0).toUpperCase() + q.slice(1);
+/** The level's place on the slider. One the page does not know shows as High, the default. */
+export const qualityIndex = (q: Quality) => {
+  const i = QUALITIES.indexOf(q);
+  return i < 0 ? QUALITIES.indexOf("high") : i;
+};
 
 export function resolutionOptions(cur: Res): Res[] {
   return RESOLUTIONS.some((r) => r.w === cur.w && r.h === cur.h)
@@ -20,5 +29,3 @@ export function resolutionOptions(cur: Res): Res[] {
     : [...RESOLUTIONS, cur].sort((a, b) => a.w * a.h - b.w * b.h);
 }
 export const fpsOptions = (cur: number): number[] => (FPS.includes(cur) ? FPS : [...FPS, cur].sort((a, b) => a - b));
-export const bitrateOptions = (cur: number): number[] =>
-  BITRATES.includes(cur) ? BITRATES : [...BITRATES, cur].sort((a, b) => a - b);

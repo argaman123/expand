@@ -3,6 +3,9 @@
 //!
 //! - The app writes one `PanelDto` per line to the helper's stdin, whenever something changed.
 //! - The helper writes one `PanelAction` per line to its stdout, when the user does something.
+//! - Files dragged from the PC onto the display window (`expand_core::drag`): the app writes
+//!   `{"drag": ...}` orders, queued apart from the state, and the helper answers with the
+//!   `drag_*` actions.
 //!
 //! The pure part (the state, the actions, the restart rule) is tested on every OS. Nothing here
 //! ever logs a line either way: the state carries the pairing code.
@@ -127,6 +130,12 @@ pub enum PanelAction {
     /// Installs what `missing` lists.
     InstallMissing,
     Quit,
+    /// The helper's catch window for drag `id` is up, under the pointer.
+    DragShown { id: u64 },
+    /// It began a real drag of the files from there.
+    DragStarted { id: u64 },
+    /// That drag ended; `taken`: something accepted the files.
+    DragEnded { id: u64, taken: bool },
 }
 
 /// One line from the helper; anything that is not a known action is `None`.
@@ -202,6 +211,9 @@ mod helper {
     /// The latest state line, while the panel is in use. Each helper's writer follows it, so a
     /// restarted helper gets the current state at once. `None`: no panel (the tray is up).
     static LINE: Mutex<Option<watch::Sender<String>>> = Mutex::new(None);
+    /// The running helper's queue of drag orders. Queued, not the latest only like the state:
+    /// every order counts, and a restarted helper never gets an old one.
+    static DRAG_LINES: Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>> = Mutex::new(None);
     /// The app is quitting: a helper that exits now is neither restarted nor replaced.
     static CLOSING: AtomicBool = AtomicBool::new(false);
     /// The panel asked to quit (its Quit, or a quit from the system): from then on its exit is
@@ -263,6 +275,15 @@ mod helper {
     /// is called (from a background task) if the panel is given up later, including when the
     /// helper does not start at all.
     pub fn start(app: &AppHandle, on_gone: fn(&AppHandle)) -> bool {
+        // Files dragged from the PC: with the helper a real drag, without it the Desktop.
+        tauri::async_runtime::spawn(expand_core::drag::mac::run(
+            || DRAG_LINES.lock().unwrap().is_some(),
+            |line| {
+                if let Some(tx) = DRAG_LINES.lock().unwrap().as_ref() {
+                    let _ = tx.send(line);
+                }
+            },
+        ));
         let Some(exe) = helper_path() else { return false };
         *LINE.lock().unwrap() = Some(watch::channel(String::new()).0);
         // Launched inside the runtime: tokio's process pipes need its reactor.
@@ -354,8 +375,12 @@ mod helper {
         let stdout = child.stdout.take();
         *PID.lock().unwrap() = child.id();
         let follow = LINE.lock().unwrap().as_ref().map(|tx| tx.subscribe());
+        let (drag_tx, drags) = tokio::sync::mpsc::unbounded_channel();
         let writer = match (stdin, follow) {
-            (Some(stdin), Some(follow)) => Some(tauri::async_runtime::spawn(write_lines(stdin, follow))),
+            (Some(stdin), Some(follow)) => {
+                *DRAG_LINES.lock().unwrap() = Some(drag_tx);
+                Some(tauri::async_runtime::spawn(write_lines(stdin, follow, drags)))
+            }
             _ => None,
         };
         // The slow lane: its actions in order, apart from the rest.
@@ -388,6 +413,7 @@ mod helper {
         }
         // The slow lane finishes what it was given, then ends.
         drop(slow);
+        DRAG_LINES.lock().unwrap().take();
         // Dropping the writer closes stdin, the lifeline, in case the helper is still running.
         if let Some(writer) = writer {
             writer.abort();
@@ -396,22 +422,39 @@ mod helper {
         *PID.lock().unwrap() = None;
     }
 
-    /// Writes the current state, then every new one, until the helper or the panel is gone.
-    async fn write_lines(mut stdin: ChildStdin, mut follow: watch::Receiver<String>) {
+    /// Writes the current state, then every new one, and every drag order, until the helper or
+    /// the panel is gone.
+    async fn write_lines(
+        mut stdin: ChildStdin,
+        mut follow: watch::Receiver<String>,
+        mut drags: tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        let mut line = follow.borrow_and_update().clone();
         loop {
-            let line = follow.borrow_and_update().clone();
             if !line.is_empty() && (stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err()) {
                 return;
             }
-            if follow.changed().await.is_err() {
-                return;
-            }
+            line = tokio::select! {
+                changed = follow.changed() => match changed {
+                    Ok(()) => follow.borrow_and_update().clone(),
+                    Err(_) => return,
+                },
+                Some(order) = drags.recv() => order,
+            };
         }
     }
 
     /// Carries out one action with the same functions the window's commands use, then sends the
     /// state again even if unchanged, so a toggle the panel flipped is put right when it failed.
     async fn dispatch(app: &AppHandle, action: PanelAction) {
+        use expand_core::drag::{deliver, MacEvent};
+        // The drag's answers go to its runner, and change nothing the panel shows.
+        match action {
+            PanelAction::DragShown { id } => return deliver(MacEvent::Shown(id)),
+            PanelAction::DragStarted { id } => return deliver(MacEvent::Started(id)),
+            PanelAction::DragEnded { id, taken } => return deliver(MacEvent::Ended { id, taken }),
+            _ => {}
+        }
         let shared: Shared = app.state::<Shared>().inner().clone();
         match action {
             PanelAction::Connect { key } => {
@@ -469,6 +512,8 @@ mod helper {
                 app.exit(0);
                 return;
             }
+            // Handled above, before the panel's state.
+            PanelAction::DragShown { .. } | PanelAction::DragStarted { .. } | PanelAction::DragEnded { .. } => return,
         }
         crate::push_panel(app, &shared, true);
     }
@@ -521,13 +566,18 @@ mod helper {
             let (stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
             let (tx, rx) = watch::channel(String::new());
             tx.send_replace("{\"one\":1}\n".into());
-            let writer = tokio::spawn(write_lines(stdin, rx));
+            let (drag_tx, drags) = tokio::sync::mpsc::unbounded_channel();
+            let writer = tokio::spawn(write_lines(stdin, rx, drags));
             let mut got = vec![0u8; 10];
             tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut got)).await.unwrap().unwrap();
             assert_eq!(got, b"{\"one\":1}\n");
             tx.send_replace("{\"two\":2}\n".into());
             tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut got)).await.unwrap().unwrap();
             assert_eq!(got, b"{\"two\":2}\n");
+            // A drag order goes too, between the states.
+            drag_tx.send("{\"dra\":3}\n".into()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut got)).await.unwrap().unwrap();
+            assert_eq!(got, b"{\"dra\":3}\n");
             // The panel is gone: the writer ends, stdin closes, and the helper exits.
             drop(tx);
             tokio::time::timeout(Duration::from_secs(5), writer).await.unwrap().unwrap();
@@ -541,6 +591,7 @@ mod helper {
 mod tests {
     use super::*;
     use crate::state::{DisplayDto, PlacementDto, SettingsDto};
+    use expand_core::config::Quality;
 
     fn peer(key: &str, host: &str, allowed: bool, connected: bool) -> PeerDto {
         PeerDto {
@@ -564,7 +615,7 @@ mod tests {
             peer_name: None,
             peer_host: None,
             paired: false,
-            settings: SettingsDto { width: 2560, height: 1440, fps: 60, bitrate_mbps: 30, window_mode: "windowed".into(), monitor: None },
+            settings: SettingsDto { width: 2560, height: 1440, fps: 60, quality: Quality::High, window_mode: "windowed".into(), monitor: None },
             config_error: None,
             mouse_sharing: true,
             mac_side: "right",
@@ -583,11 +634,12 @@ mod tests {
             start_display_on_connect: false,
             ctrl_as_cmd: true,
             reverse_scroll: true,
-            mac_sound: true,
+            share_sound: true,
             peer_addresses: Vec::new(),
             latency_ms: None,
             viewer_monitor: None,
             display: None,
+            mirror: false,
         }
     }
 
@@ -667,6 +719,9 @@ mod tests {
             (r#"{"action":"allow_permission","kind":"screen"}"#, PanelAction::AllowPermission { kind: "screen".into() }),
             (r#"{"action":"install_missing"}"#, PanelAction::InstallMissing),
             (r#"{"action":"quit"}"#, PanelAction::Quit),
+            (r#"{"action":"drag_shown","id":1764000000000001}"#, PanelAction::DragShown { id: 1764000000000001 }),
+            (r#"{"action":"drag_started","id":7}"#, PanelAction::DragStarted { id: 7 }),
+            (r#"{"action":"drag_ended","id":7,"taken":true}"#, PanelAction::DragEnded { id: 7, taken: true }),
         ];
         for (line, want) in cases {
             assert_eq!(parse_action(line), Some(want), "{line}");
@@ -752,6 +807,9 @@ mod tests {
             PanelAction::SetStartAtLogin { on: false },
             PanelAction::InstallMissing,
             PanelAction::Quit,
+            PanelAction::DragShown { id: 1 },
+            PanelAction::DragStarted { id: 1 },
+            PanelAction::DragEnded { id: 1, taken: false },
         ] {
             assert_eq!(lane(&now), Lane::Now, "{now:?}");
         }

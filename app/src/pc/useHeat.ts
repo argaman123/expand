@@ -4,7 +4,8 @@ import type { Monitor, Placement } from "../api";
 import { heatFor, type ScreenRect } from "./geometry";
 
 /** The Mac's light follows where the window is (geometry.ts heatFor): sets `--ex-heat` (0..1) and
- *  `--ex-along` (a percentage along the side it comes in from) on the given elements. Updated on
+ *  `--ex-along` (a percentage along the side it comes in from) and `--ex-gap` (how far beyond that side
+ *  the edge is) on the given elements. Updated on
  *  the window's move, resize and scale-change events and on a change of monitors or placement,
  *  never on a timer; outside React's renders, so a drag re-renders nothing (the CSS eases it).
  *  While `on` is false, or without the window's place (an error), the variables are unset and the
@@ -26,7 +27,11 @@ export function useHeat(targets: RefObject<HTMLElement | null>[], monitors: Moni
       // (connecting keeps its dim light) and the window-side light stays off.
       if (!on) el.style.removeProperty("--ex-heat");
       else el.style.setProperty("--ex-heat", heat ? heat.strength.toFixed(3) : "0");
-      if (heat) el.style.setProperty("--ex-along", `${(heat.along * 100).toFixed(1)}%`);
+      if (heat) {
+        el.style.setProperty("--ex-along", `${(heat.along * 100).toFixed(1)}%`);
+        // The edge's distance from the window's side, in the page's pixels: where the light is.
+        el.style.setProperty("--ex-gap", `${(heat.gap / (window.devicePixelRatio || 1)).toFixed(1)}px`);
+      } else el.style.removeProperty("--ex-gap");
     }
   }).current;
 

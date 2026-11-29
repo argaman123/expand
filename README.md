@@ -15,9 +15,9 @@
 
 </div>
 
-Put your laptop on the desk and join the same network. That's the whole setup. Expand connects by itself, gives the laptop a display on your big monitors, and from then on your mouse, keyboard, clipboard and sound flow between the two as if they were one machine.
+Put your laptop on the desk and join the same network. That's it, you're in. The laptop gets a display on your big monitors, and your mouse, keyboard, clipboard and sound flow between the two as if they were one machine.
 
-No cable, no dock, no capture card, no KVM switch, no second keyboard. And no stack of separate apps for the display, the mouse, the clipboard and the sound: it's all one.
+Nothing to plug in, and no stack of separate apps for the display, the mouse, the clipboard and the sound: it's all one.
 
 ## Everything flows
 
@@ -25,8 +25,8 @@ No cable, no dock, no capture card, no KVM switch, no second keyboard. And no st
 - **One mouse and keyboard.** Move past the edge of your screens onto the laptop and back, matched to where it really sits on your desk. Ctrl works as ⌘ and Alt as ⌥ on the Mac, and the wheel scrolls the Mac's way, so your shortcuts just work.
 - **Your keyboard language follows you** from one computer to the other.
 - **One clipboard** for text, images and files. Copy on one, paste on the other.
-- **The laptop's sound on your speakers.** While its display is open, the Mac plays through the PC's speakers or headset.
-- **Ready when you are.** Open the lid on your network and it's connected, with the display back where you left it. If the laptop sleeps or drops off Wi-Fi, everything comes back by itself.
+- **The laptop's sound on your speakers.** While its display is open, the laptop plays through the PC's speakers or headset.
+- **Ready when you are.** Join your network and it's connected, quietly, until you use it. If the laptop sleeps or drops off Wi-Fi while you work, the display comes back by itself.
 - **Each part on its own.** Turn the mouse and keyboard off for a game and keep the display, or the other way round.
 - **Simple and private.** Pair once with a 6-digit code. Everything between your computers is encrypted.
 
@@ -38,11 +38,7 @@ No cable, no dock, no capture card, no KVM switch, no second keyboard. And no st
 | A software KVM, or a second mouse and keyboard | One mouse and keyboard across every screen |
 | A clipboard sync tool | One clipboard, files included |
 | Headphones swapped between computers | The laptop's sound on the PC |
-| A dock, a USB-C cable, an HDMI switch | Your network |
-
-## Wireless, on purpose
-
-Expand needs nothing plugged in. Any decent home network carries the display, input and sound with very little delay, so the laptop can sit anywhere on the desk, charging or not. A cable or a faster network only makes it better.
+| A dock or an HDMI switch | Your network |
 
 Today Expand links a Windows PC with a Mac laptop.
 
