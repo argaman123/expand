@@ -1,6 +1,6 @@
 [package]
 name = "expand-app"
-version = "1.3.0"
+version = "1.3.1"
 description = "Use a PC monitor as an extra display for a Mac"
 edition = "2021"
 

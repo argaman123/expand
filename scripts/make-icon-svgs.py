@@ -3,7 +3,8 @@ menu-bar templates. Then run scripts/render-icons.sh.
 
 The app icon (the owner's pick, 2026-11-29): the split tile, the PC's graphite on the left and the
 app's indigo wall with its blue and violet light on the right, a thin light on the seam, and Bibata
-Modern's pointer (white, black outline) centred on it. Bibata Cursor is by Abdulkaiz Khatri
+Modern's pointer (white, black outline) centred on it, large
+(the owner picked size 2 of 4, 2026-11-29), its outline kept at the original's weight. Bibata Cursor is by Abdulkaiz Khatri
 (github.com/ful1e5/Bibata_Cursor), GPL-3.0 like Expand; its pointer's path is used as drawn.
 """
 from pathlib import Path
@@ -80,7 +81,7 @@ write("icon.svg", "Expand's app icon on Apple's 1024 grid. " + GEN, f"""<svg xml
   </defs>
   <rect x="100" y="100" width="824" height="824" rx="185" fill="#000" filter="url(#drop)"/>
   {b}
-  {pointer(512, 512, 1.6)}
+  {pointer(512, 512, 2.0, width=13.6)}
 </svg>""")
 
 # Windows, 48 px and up: the same drawing on a tile filling the square, with no shadow round it.
@@ -90,7 +91,7 @@ write("icon-windows.svg", "Expand's app icon for Windows at 48 px and up. " + GE
     {d}
   </defs>
   {b}
-  {pointer(512, 512, 1.6 * 944 / 824)}
+  {pointer(512, 512, 2.0 * 944 / 824, width=13.6)}
 </svg>""")
 
 # 16 to 40 px: full bleed on a 32 grid; the graphite a little lighter so its edge holds on a dark
@@ -102,7 +103,7 @@ write("icon-small.svg", "Expand's app icon for 16-40 px (tray, title bars, the .
     {d}
   </defs>
   {b}
-  {pointer(16, 16, 0.085, width=20)}
+  {pointer(16, 16, 0.105, width=16.2)}
 </svg>""")
 
 # Windows' tray while sharing is off: the small icon in greys.
@@ -112,7 +113,7 @@ write("tray-idle.svg", "Expand's tray icon on Windows while sharing is off. " + 
     {d}
   </defs>
   {b}
-  {pointer(16, 16, 0.085, width=20)}
+  {pointer(16, 16, 0.105, width=16.2)}
 </svg>""")
 
 
