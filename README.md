@@ -6,8 +6,8 @@
 
 **Your Mac and your Windows PC. One mouse, one keyboard, all your screens.**
 
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Windows-4A66D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Mac-2B2B33?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac"></a>
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Windows-4A66D6?style=for-the-badge" alt="Download for Windows"></a>
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Mac-2B2B33?style=for-the-badge" alt="Download for Mac"></a>
 
 <img src="docs/images/1.3.2/expand.jpg" width="760" alt="Expand on the PC: two monitors and a MacBook on one desk, the Mac's display on monitor 2">
 
