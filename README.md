@@ -4,61 +4,32 @@
 
 # Expand
 
-**The one app that joins your laptop and your desktop into one continuous computer.**
+**Your Mac and your Windows PC. One mouse, one keyboard, all your screens.**
 
-![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)
-![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)
-![Rust](https://img.shields.io/badge/Rust-Tauri%202-B7410E?logo=rust&logoColor=white)
-![License](https://img.shields.io/badge/license-GPL--3.0-blue)
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Windows-4A66D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Mac-2B2B33?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac"></a>
 
-<img src="docs/images/1.2.0/pc-window.png" width="720" alt="Expand: your monitors and your laptop on one desk">
+<img src="docs/images/1.3.2/expand.jpg" width="760" alt="Expand on the PC: two monitors and a MacBook on one desk, the Mac's display on monitor 2">
 
 </div>
 
-Put your laptop on the desk and join the same network. That's it, you're in. The laptop gets a display on your big monitors, and your mouse, keyboard, clipboard and sound flow between the two as if they were one machine.
-
-Nothing to plug in, and no stack of separate apps for the display, the mouse, the clipboard and the sound: it's all one.
-
-## Everything flows
-
-- **Your laptop on your monitors.** A real extended display for the laptop, on any monitor you choose, in a window or full screen. Its resolution, frame rate and quality are a click away in the bar at the top, without leaving full screen.
-- **One mouse and keyboard.** Move past the edge of your screens onto the laptop and back, matched to where it really sits on your desk. Ctrl works as ⌘ and Alt as ⌥ on the Mac, and the wheel scrolls the Mac's way, so your shortcuts just work.
-- **Your keyboard language follows you** from one computer to the other.
-- **One clipboard** for text, images and files. Copy on one, paste on the other.
-- **The laptop's sound on your speakers.** While its display is open, the laptop plays through the PC's speakers or headset.
-- **Ready when you are.** Join your network and it's connected, quietly, until you use it. If the laptop sleeps or drops off Wi-Fi while you work, the display comes back by itself.
-- **Each part on its own.** Turn the mouse and keyboard off for a game and keep the display, or the other way round.
-- **Simple and private.** Pair once with a 6-digit code. Everything between your computers is encrypted.
-
-## What it replaces
-
-| You used to need | With Expand |
-| --- | --- |
-| A second-screen app for the laptop | Its display on your monitors, built in |
-| A software KVM, or a second mouse and keyboard | One mouse and keyboard across every screen |
-| A clipboard sync tool | One clipboard, files included |
-| Headphones swapped between computers | The laptop's sound on the PC |
-| A dock or an HDMI switch | Your network |
-
-Today Expand links a Windows PC with a Mac laptop.
-
-<div align="center">
-<img src="docs/images/1.2.0/pc-display.png" width="420" alt="Display settings">&nbsp;&nbsp;<img src="docs/images/1.2.0/mac-panel.png" width="230" alt="The menu-bar panel on the Mac">
-</div>
+- **One mouse, one keyboard.** Slide from your PC to your Mac and back.
+- **A big screen for your Mac.** Any monitor, in a window or full screen.
+- **Mirror.** The Mac's own screen on yours.
+- **One clipboard.** Text, images, files.
+- **One set of speakers.** The Mac plays through the PC.
+- **No cables.** Same network, and they find each other.
 
 ## Get started
 
-1. **Install it on both devices** from the [latest release](../../releases/latest).
-   - **Windows:** run the installer. It also sets up [Moonlight](https://moonlight-stream.org) for the display.
-   - **Mac:** drag Expand into Applications and open it. A short guide asks for two permissions and installs [Sunshine](https://app.lizardbyte.dev/Sunshine). The first time, macOS may ask you to allow it under Privacy & Security.
-2. **Pair them once.**
-   - On the Mac, open Expand in the menu bar and choose **Add device** to get a code.
-   - On the PC, choose **Find devices** and type the code.
-3. **Arrange your desk.** Drag the laptop in the picture to where it really sits, then turn on what you want.
+1. Install Expand on your PC and your Mac.
+2. On the Mac, click **Add device**.
+3. On the PC, type the code. Done.
 
-Ctrl as ⌘ and the Mac's scrolling can be turned off under Mouse and keyboard, and the laptop's sound under Extended display. Take the mouse and keyboard back at any time with Ctrl+Shift+Alt+Win.
+Windows 10 or 11, and a Mac with Apple Silicon on macOS 14 or later.
 
-## Build from source
+<details>
+<summary><b>Build from source</b></summary>
 
 You need Rust and Node.js, and on the Mac Xcode's command line tools.
 
@@ -74,12 +45,18 @@ bash scripts/make-dmg.sh         # Mac app and DMG
 
 Tests: `cargo test --workspace`, and `npm test` in `app/`.
 
-## How it works
+</details>
 
-The apps are [Tauri](https://tauri.app) and Rust on both sides, with [Fluent UI](https://react.fluentui.dev) on Windows and SwiftUI on the Mac.
-- **The display:** a virtual display, streamed with [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://github.com/moonlight-stream/moonlight-qt).
-- **Input:** capture and replay come from [Lan Mouse](https://github.com/feschber/lan-mouse).
-- **Sound:** the Mac's system audio travels with the display stream.
+<details>
+<summary><b>How it works</b></summary>
+
+Both apps are [Tauri](https://tauri.app) and Rust, with [Fluent UI](https://react.fluentui.dev) on Windows and SwiftUI on the Mac.
+
+- **The display** is a virtual display on the Mac, streamed with [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://github.com/moonlight-stream/moonlight-qt). The installers set both up.
+- **Mouse and keyboard** capture and replay come from [Lan Mouse](https://github.com/feschber/lan-mouse).
+- **Pairing** uses a 6-digit code, and everything between the computers is encrypted.
+
+</details>
 
 ## License
 
