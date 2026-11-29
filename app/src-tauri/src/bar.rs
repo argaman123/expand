@@ -187,10 +187,12 @@ fn reveal(at: (f64, f64), window: Area, scale: f64, was: bool, showing: Option<A
 /// its own, an error, sits over the display), and for the moment no window is in front (as one
 /// goes, during a restart: the display settings stay open through it). Open or not: with another
 /// app in front, an open bar (and any menu, which could not take the keyboard to be closed) would
-/// stay over that app.
+/// stay over that app. Also while the display is `uncovered` where the bar sits, with another app
+/// in front elsewhere (on another monitor): the display is what is seen there, so the pointer at
+/// its top brings the bar (the owner, 2026-11-29: it came only after Alt+Tab).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn shows(full_screen: bool, front: Front) -> bool {
-    full_screen && in_front(front)
+fn shows(full_screen: bool, front: Front, uncovered: bool) -> bool {
+    full_screen && (in_front(front) || uncovered)
 }
 
 /// What the bar window is up as.
@@ -345,7 +347,7 @@ mod imp {
                 let scale = winwindow::scale_of_monitor(monitor);
                 (popup_rect(button, scale, winwindow::work_area(monitor)), scale)
             }),
-            None => up.filter(|(full_screen, _)| shows(*full_screen, front)).map(|(_, monitor)| {
+            None => up.filter(|(full_screen, monitor)| shows(*full_screen, front, uncovered(*monitor, bar))).map(|(_, monitor)| {
                 let scale = winwindow::scale_of_monitor(monitor);
                 (window_rect(monitor, scale), scale)
             }),
@@ -381,6 +383,14 @@ mod imp {
         if comes_up(up_as(now), now) {
             let _ = app.emit_to(LABEL, "bar-shown", ());
         }
+    }
+
+    /// Whether the full-screen display on `monitor` is what is seen where the bar sits (the
+    /// middle of the monitor's top edge): the display window, or the bar itself, there.
+    fn uncovered(monitor: Area, bar: isize) -> bool {
+        let at = ((monitor.left + monitor.right) / 2.0, monitor.top + 1.0);
+        let seen = winwindow::root_at(at);
+        seen != 0 && (Some(seen) == display::window_handle() || seen == bar)
     }
 
     /// A clock for the reveal's dwell (ms since the first look).
@@ -754,28 +764,36 @@ mod tests {
 
     #[test]
     fn the_bar_shows_over_a_full_screen_display_in_front() {
-        assert!(shows(true, Front::Host));
-        assert!(shows(true, Front::Bar));
+        assert!(shows(true, Front::Host, false));
+        assert!(shows(true, Front::Bar, false));
     }
 
     #[test]
     fn the_bar_stays_while_the_viewer_has_the_front_as_it_starts() {
         // The viewer's own windows take the front for seconds before its stream is in.
-        assert!(shows(true, Front::Viewer));
+        assert!(shows(true, Front::Viewer, false));
         // A dialog of its own over the display (an error) too: the bar's Close stays at hand.
-        assert!(shows(true, Front::ViewerDialog));
+        assert!(shows(true, Front::ViewerDialog, false));
     }
 
     #[test]
     fn the_bar_goes_when_another_window_is_in_front() {
         // Open or with a menu open makes no difference: it would stay over the other app.
-        assert!(!shows(true, Front::Other));
+        assert!(!shows(true, Front::Other, false));
+    }
+
+    #[test]
+    fn the_bar_shows_over_an_uncovered_full_screen_display_while_another_app_is_in_front_elsewhere() {
+        // Another app has the keyboard on another monitor; the display is what is seen at its top.
+        assert!(shows(true, Front::Other, true));
+        // Never for a display that is a window.
+        assert!(!shows(false, Front::Other, true));
     }
 
     #[test]
     fn the_bar_stays_while_no_window_is_in_front_for_a_moment() {
         // As the old viewer goes in a restart: the display settings stay open.
-        assert!(shows(true, Front::Nothing));
+        assert!(shows(true, Front::Nothing, false));
     }
 
     #[test]
@@ -796,7 +814,7 @@ mod tests {
 
     #[test]
     fn the_bar_never_shows_over_a_display_that_is_a_window() {
-        assert!(!shows(false, Front::Host));
-        assert!(!shows(false, Front::Viewer));
+        assert!(!shows(false, Front::Host, false));
+        assert!(!shows(false, Front::Viewer, false));
     }
 }

@@ -65,7 +65,11 @@ pub fn stream_args(host: &str, s: &StreamSettings, prefs: Prefs) -> Vec<String> 
         "--display-mode", "windowed",
         "--absolute-mouse",
         "--capture-system-keys", "never",
-        if prefs.reverse_scroll { "--reverse-scroll-direction" } else { "--no-reverse-scroll-direction" },
+        // Moonlight's own flag counts from the other end: with the setting on, Moonlight told to
+        // reverse scrolled the stream the opposite way from the Mac's own screen under mouse sharing
+        // (the owner, 2026-11-29: "the outer display is scrolled the wrong way"). So the stream gets
+        // the flag the other way round, and both screens scroll alike either way.
+        if prefs.reverse_scroll { "--no-reverse-scroll-direction" } else { "--reverse-scroll-direction" },
         if prefs.sound_here { "--no-audio-on-host" } else { "--audio-on-host" },
         "--no-mute-on-focus-loss",
     ]
@@ -535,7 +539,7 @@ mod tests {
                 "--resolution", "2560x1440", "--fps", "60", "--bitrate", "30966",
                 "--display-mode", "windowed",
                 "--absolute-mouse", "--capture-system-keys", "never",
-                "--no-reverse-scroll-direction",
+                "--reverse-scroll-direction",
                 "--no-audio-on-host", "--no-mute-on-focus-loss",
             ]
         );
@@ -556,15 +560,18 @@ mod tests {
         assert_eq!(bitrate(StreamSettings { width: 1920, height: 1080, fps: 30, quality: Quality::High, ..light }), "8709");
     }
 
-    /// Reverse scrolling (the PC's setting, on by default): the Mac scrolls the other way round in
-    /// the display window too. Said either way, so Moonlight's own saved choice never decides.
+    /// Reverse scrolling (the PC's setting, on by default): the display window scrolls the same way
+    /// as the Mac's own screen does under mouse sharing. Moonlight's flag counts from the other end,
+    /// so it goes the other way round (live, 2026-11-29); said either way, so Moonlight's own saved
+    /// choice never decides.
     #[test]
-    fn the_stream_scrolls_the_way_the_setting_says() {
+    fn the_stream_scrolls_the_way_the_macs_own_screen_does() {
         let on = stream_args("h", &settings(WindowMode::Windowed), Prefs { reverse_scroll: true, sound_here: true });
-        assert!(on.contains(&"--reverse-scroll-direction".to_string()));
-        assert!(!on.contains(&"--no-reverse-scroll-direction".to_string()));
+        assert!(on.contains(&"--no-reverse-scroll-direction".to_string()));
+        assert!(!on.contains(&"--reverse-scroll-direction".to_string()));
         let off = stream_args("h", &settings(WindowMode::Windowed), Prefs { reverse_scroll: false, sound_here: true });
-        assert!(off.contains(&"--no-reverse-scroll-direction".to_string()));
+        assert!(off.contains(&"--reverse-scroll-direction".to_string()));
+        assert!(!off.contains(&"--no-reverse-scroll-direction".to_string()));
     }
 
     /// Share sound (the PC's setting, on by default): the Mac's sound plays on the PC, also while

@@ -1179,6 +1179,19 @@ fn focus_while_sent(child: isize) -> bool {
     }
 }
 
+/// The top-level window at `at` (screen pixels): the one seen there, whatever has the keyboard;
+/// 0 for none. Reads only.
+pub fn root_at(at: (f64, f64)) -> isize {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    let point = POINT { x: at.0.round() as i32, y: at.1.round() as i32 };
+    let window = unsafe { WindowFromPoint(point) };
+    if window.0.is_null() {
+        return 0;
+    }
+    unsafe { GetAncestor(window, GA_ROOT) }.0 as isize
+}
+
 /// Whether the top-level window `window` is in (itself, or the one it is embedded in) is the
 /// window in front.
 pub fn root_in_front(window: isize) -> bool {
