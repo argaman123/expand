@@ -898,6 +898,18 @@ pub fn is_window(window: isize) -> bool {
 /// top-level window, so the process lookups do not find it).
 static EMBEDDED_VIEWER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+/// The keyboard layout of the embedded viewer's thread (`None` while none is embedded): what
+/// Alt+Shift switches while typing in the display window. Reads only.
+pub fn viewer_keyboard_layout() -> Option<usize> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    let child = EMBEDDED_VIEWER.load(std::sync::atomic::Ordering::Relaxed);
+    if !is_window(child) {
+        return None;
+    }
+    let thread = unsafe { GetWindowThreadProcessId(hwnd(child), None) };
+    (thread != 0).then(|| unsafe { GetKeyboardLayout(thread) }.0 as usize)
+}
+
 /// Records the embedded viewer window, or that there is none.
 pub fn set_embedded_viewer(window: Option<isize>) {
     EMBEDDED_VIEWER.store(window.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
@@ -1153,6 +1165,65 @@ pub fn watch_child_clicks(parent: isize) {
     }
     unsafe {
         let _ = SetWindowSubclass(hwnd(parent), Some(proc), 0x5353, 0);
+    }
+}
+
+/// The modifier keys the viewer is told were let go when the display window stops being the
+/// active window: virtual key, scancode, extended. Both of each kind, as a keyboard sends them.
+const MODIFIERS: [(usize, u32, bool); 8] = [
+    (0x12, 0x38, false), // left Alt (VK_MENU)
+    (0x12, 0x38, true),  // right Alt
+    (0x10, 0x2A, false), // left Shift (VK_SHIFT)
+    (0x10, 0x36, false), // right Shift
+    (0x11, 0x1D, false), // left Ctrl (VK_CONTROL)
+    (0x11, 0x1D, true),  // right Ctrl
+    (0x5B, 0x5B, true),  // left Win
+    (0x5C, 0x5C, true),  // right Win
+];
+
+/// A key release's message and `lParam`, as Windows makes it: repeat count 1, the scancode, the
+/// extended bit, the key down before (bit 30) and going up (bit 31); an Alt release is a
+/// system key's, with the context bit (29).
+fn key_up_message(vk: usize, scancode: u32, extended: bool) -> (u32, isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{WM_KEYUP, WM_SYSKEYUP};
+    let alt = vk == 0x12;
+    let l = 1u32 | (scancode << 16) | (u32::from(extended) << 24) | (u32::from(alt) << 29) | (1 << 30) | (1 << 31);
+    (if alt { WM_SYSKEYUP } else { WM_KEYUP }, l as i32 as isize)
+}
+
+/// Tells the embedded viewer that every modifier was let go. Alt+Tab from the stream: Alt went
+/// down in the viewer, which sent it on to the other computer, and its release went to the next
+/// window. The viewer sits in our window, so it never hears that it lost the keyboard (its
+/// toolkit counts only a top-level window in front as focused) and never lets go: the Mac kept
+/// Option down and typed © for G (seen 2026-12-09). A posted release brought Option back up at
+/// once. The viewer drops a release of a key it does not hold, so the others change nothing.
+fn release_viewer_modifiers() {
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    let child = EMBEDDED_VIEWER.load(std::sync::atomic::Ordering::Relaxed);
+    if !is_window(child) {
+        return;
+    }
+    for (vk, scancode, extended) in MODIFIERS {
+        let (msg, l) = key_up_message(vk, scancode, extended);
+        let _ = unsafe { PostMessageW(hwnd(child), msg, WPARAM(vk), LPARAM(l)) };
+    }
+}
+
+/// Lets the embedded viewer go of held modifiers whenever `parent` (the display window) stops
+/// being the active window ([`release_viewer_modifiers`]). On `parent`'s thread (subclassing),
+/// after Tauri made the window.
+pub fn release_keys_when_left(parent: isize) {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE};
+    unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+        if msg == WM_ACTIVATE && (w.0 & 0xFFFF) as u32 == WA_INACTIVE {
+            release_viewer_modifiers();
+        }
+        DefSubclassProc(window, msg, w, l)
+    }
+    unsafe {
+        let _ = SetWindowSubclass(hwnd(parent), Some(proc), 0x5356, 0);
     }
 }
 
@@ -1691,6 +1762,16 @@ mod tests {
         CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WINDOW_EX_STYLE,
         WS_OVERLAPPEDWINDOW,
     };
+
+    /// Key releases as a keyboard makes them (Spy++ values): left Alt 0xE0380001 as a system
+    /// key, right Ctrl 0xC11D0001, left Shift 0xC02A0001.
+    #[test]
+    fn modifier_releases_look_like_a_keyboards() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_KEYUP, WM_SYSKEYUP};
+        assert_eq!(key_up_message(0x12, 0x38, false), (WM_SYSKEYUP, 0xE038_0001u32 as i32 as isize));
+        assert_eq!(key_up_message(0x11, 0x1D, true), (WM_KEYUP, 0xC11D_0001u32 as i32 as isize));
+        assert_eq!(key_up_message(0x10, 0x2A, false), (WM_KEYUP, 0xC02A_0001u32 as i32 as isize));
+    }
 
     /// A run of the viewer that ends late (a pairing check given up after the stream started)
     /// never forgets the stream viewer's process; the one it recorded goes with it.

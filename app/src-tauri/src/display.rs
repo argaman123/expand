@@ -365,6 +365,7 @@ mod imp {
         let _ = APP.set(app.clone());
         let _ = UP.set(tokio::sync::watch::channel(false).0);
         winwindow::watch_child_clicks(handle);
+        winwindow::release_keys_when_left(handle);
         winwindow::on_child_going(viewer_going);
         winwindow::watch_frame(handle);
         winwindow::watch_moves(handle);

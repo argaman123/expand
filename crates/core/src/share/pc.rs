@@ -248,6 +248,8 @@ enum Next {
     FromMac(Option<std::io::Result<ToPc>>),
     Heartbeat,
     ClipboardCheck,
+    /// Time to look at the display window's keyboard language.
+    ViewerLanguage,
     SendPiece,
     /// The drag over the display window changed.
     Drag,
@@ -348,6 +350,10 @@ async fn session(
     let mut seen_count = None;
     let mut clip_id = 0u64;
     let mut clip_tick = tokio::time::interval(CLIPBOARD_CHECK);
+    // Typing in the display window: Windows switches the viewer's language itself (Alt+Shift),
+    // and the Mac follows it (`viewer_layout`, the last one seen).
+    let mut viewer_tick = tokio::time::interval(VIEWER_LANGUAGE_CHECK);
+    let mut viewer_layout = None;
     // Large clipboard contents go out a piece at a time, between mouse and keyboard events.
     let mut outbox: std::collections::VecDeque<ToMac> = std::collections::VecDeque::new();
     let mut shortcuts = crate::language::Shortcuts::default();
@@ -393,6 +399,7 @@ async fn session(
             // Ahead of the pieces, so the Mac's pointer never waits behind a large file.
             Ok(()) = drags.changed() => Next::Drag,
             _ = clip_tick.tick(), if clipboard.is_some() => Next::ClipboardCheck,
+            _ = viewer_tick.tick(), if language_on => Next::ViewerLanguage,
             _ = std::future::ready(()), if !outbox.is_empty() => Next::SendPiece,
             _ = std::future::ready(()), if !drag_feeds.is_empty() => Next::DragPiece,
             changed = live.changed(), if live_open => Next::Changed(changed.is_ok()),
@@ -531,6 +538,19 @@ async fn session(
                 pings.sent((!pace.is_idle()).then(tokio::time::Instant::now));
                 if !send_within(&mut to_mac, &ToMac::Ping).await {
                     break SessionEnd::Network(LOST.to_string());
+                }
+            }
+            Next::ViewerLanguage => {
+                let now = winwindow::viewer_keyboard_layout();
+                // A change only: the language the viewer starts in stays the Mac's business.
+                let changed = matches!((viewer_layout, now), (Some(was), Some(now)) if was != now);
+                viewer_layout = now;
+                if let (true, Some(tag)) = (changed, now.and_then(winwindow::language_tag)) {
+                    crate::sharelog::line(format!("display window language: now {tag}"));
+                    let language = crate::language::primary_language(&tag);
+                    if !send_within(&mut to_mac, &ToMac::Language(language)).await {
+                        break SessionEnd::Network(LOST.to_string());
+                    }
                 }
             }
             Next::ClipboardCheck => {
@@ -678,6 +698,9 @@ fn new_heartbeat(pace: Pace) -> tokio::time::Interval {
 
 /// How often the clipboard's change counter is looked at.
 const CLIPBOARD_CHECK: Duration = Duration::from_millis(400);
+/// How often the display window's keyboard language is looked at: soon enough that the Mac has
+/// switched before the next word is typed.
+const VIEWER_LANGUAGE_CHECK: Duration = Duration::from_millis(150);
 
 /// The next captured event; never ready without a capture.
 async fn next_captured(
