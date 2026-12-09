@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "expand-app"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "core-foundation",
