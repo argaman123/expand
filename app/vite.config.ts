@@ -7,11 +7,11 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
-  // Three pages: the main window, the top bar over the full-screen viewer, and the display
-  // window around the Mac's display.
+  // Four pages: the main window, the top bar over the full-screen viewer, the display window
+  // around the Mac's display, and the notice over it (a slow connection).
   build: {
     rollupOptions: {
-      input: { main: "index.html", bar: "bar.html", display: "display.html" },
+      input: { main: "index.html", bar: "bar.html", display: "display.html", notice: "notice.html" },
     },
   },
 

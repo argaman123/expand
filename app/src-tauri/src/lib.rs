@@ -5,6 +5,7 @@ mod appearance;
 mod awake;
 mod bar;
 mod display;
+mod notice;
 #[cfg(any(windows, test))]
 mod ico;
 pub mod state;
@@ -1414,6 +1415,10 @@ pub fn run() {
     });
 
     let builder = tauri::Builder::default();
+    // First of all: a second launch brings up this copy and quits (two copies, each connected to
+    // the Mac as this PC, threw each other off every 20 s; the owner saw it reconnect over and over).
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)));
     // The PC updates in place; the Mac opens the release page.
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -1598,6 +1603,7 @@ pub fn run() {
             {
                 bar::create(&handle)?;
                 display::create(&handle)?;
+                notice::create(&handle)?;
                 // Waits, doing nothing, while no display is in use.
                 tauri::async_runtime::spawn(display::keep_watch(handle.clone()));
                 tauri::async_runtime::spawn(listen_for_connect_requests(handle.clone(), shared.clone()));

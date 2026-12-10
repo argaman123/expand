@@ -68,6 +68,9 @@ pub trait ViewerHost: Send + Sync {
     fn area(&self) -> Option<crate::share::geometry::Area> {
         None
     }
+    /// The connection to the host got slow, or fine again (read from the viewer's log; fine once
+    /// the viewer has gone). The app shows a calm notice over the display meanwhile.
+    fn connection(&self, _slow: bool) {}
 }
 
 /// The error the viewer put up for the user, once, and whether it was read from its log (before
@@ -261,7 +264,7 @@ impl ViewerEngine for RealViewer {
             self.said = Default::default();
             self.streaming = Default::default();
             if let Some(log) = viewer.take_log() {
-                read_viewer_log(pid, log, Arc::clone(&self.said), Arc::clone(&self.streaming));
+                read_viewer_log(pid, log, Arc::clone(&self.said), Arc::clone(&self.streaming), self.host.clone());
             }
             let full_screen = s.window_mode != crate::config::WindowMode::Windowed;
             let (placement, monitor) = (self.placement, self.stream_monitor);
@@ -381,7 +384,7 @@ const EMBED_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 ///
 /// [`viewer_error`]: crate::layout::viewer_error
 #[cfg(windows)]
-fn read_viewer_log(pid: u32, log: std::fs::File, said: Arc<Said>, streaming: Arc<std::sync::atomic::AtomicBool>) {
+fn read_viewer_log(pid: u32, log: std::fs::File, said: Arc<Said>, streaming: Arc<std::sync::atomic::AtomicBool>, host: Option<Arc<dyn ViewerHost>>) {
     use std::io::BufRead;
     let _ = std::thread::Builder::new().name("expand-viewer-log".into()).spawn(move || {
         let mut log = std::io::BufReader::new(log);
@@ -393,6 +396,12 @@ fn read_viewer_log(pid: u32, log: std::fs::File, said: Arc<Said>, streaming: Arc
                 Ok(_) => {}
             }
             let text = String::from_utf8_lossy(&line);
+            if let Some(slow) = moonlight::connection_slow(&text) {
+                crate::trace::line(|| format!("viewer {pid} connection {}", if slow { "slow" } else { "fine" }));
+                if let Some(host) = &host {
+                    host.connection(slow);
+                }
+            }
             if let Some(error) = crate::layout::viewer_error(&text) {
                 let in_stream = streaming.load(std::sync::atomic::Ordering::Relaxed);
                 // Not its text: it can name the host.
@@ -401,6 +410,9 @@ fn read_viewer_log(pid: u32, log: std::fs::File, said: Arc<Said>, streaming: Arc
                     said.say(error.to_string(), true);
                 }
             }
+        }
+        if let Some(host) = &host {
+            host.connection(false);
         }
     });
 }

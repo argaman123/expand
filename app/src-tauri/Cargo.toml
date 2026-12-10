@@ -35,3 +35,6 @@ windows = { version = "0.58", features = ["Win32_UI_WindowsAndMessaging"] }
 # The PC's in-place updater (the Mac opens the release page). Only v2 artifacts (a signed
 # setup.exe), so no zip support.
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls"] }
+# One copy of the app: a second launch (from the Start menu while it sits in the tray) only
+# brings up the first. Two copies took turns throwing each other off the Mac every 20 s.
+tauri-plugin-single-instance = "2"

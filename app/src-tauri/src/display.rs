@@ -408,7 +408,10 @@ mod imp {
         loop {
             if !*on.borrow_and_update() {
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || crate::bar::place(&handle));
+                let _ = app.run_on_main_thread(move || {
+                    crate::bar::place(&handle);
+                    crate::notice::place(&handle);
+                });
                 if on.wait_for(|on| *on).await.is_err() {
                     return;
                 }
@@ -419,7 +422,10 @@ mod imp {
             if placed.elapsed() >= Duration::from_millis(240) {
                 placed = Instant::now();
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || crate::bar::place(&handle));
+                let _ = app.run_on_main_thread(move || {
+                    crate::bar::place(&handle);
+                    crate::notice::place(&handle);
+                });
             }
             if looked.elapsed() < Duration::from_secs(1) {
                 continue;
@@ -774,6 +780,14 @@ mod imp {
     fn tell_viewer(app: &AppHandle, in_it: bool) {
         let _ = app.emit_to(LABEL, "display-viewer", in_it);
         let _ = app.emit_to(crate::bar::LABEL, "display-viewer", in_it);
+    }
+
+    /// Where the stream is on screen (the embedded viewer window), and the display window's
+    /// scale, while it shows in the window: for the notice over it.
+    pub fn stream_rect() -> Option<(Area, f64)> {
+        let child = HOST.lock().unwrap().child;
+        let parent = host_window().filter(|w| child != 0 && winwindow::is_visible(*w) && !winwindow::is_minimized(*w))?;
+        Some((winwindow::window_rect(child)?, winwindow::scale_of_window(parent)))
     }
 
     /// The window's place right now, unless it is hidden or minimized (a minimized window sits
@@ -1205,7 +1219,10 @@ mod imp {
             WindowEvent::Resized(_) => {
                 relayout();
                 full_screen_if_maximized(app);
+                crate::notice::place(app);
             }
+            // The notice over the stream follows it.
+            WindowEvent::Moved(_) => crate::notice::place(app),
             WindowEvent::ScaleFactorChanged { .. } => {
                 relayout();
                 // Windows sizes the window for the new scale after this event: full screen, it
@@ -1305,6 +1322,13 @@ mod imp {
 
         fn area(&self) -> Option<Area> {
             shown_rect()
+        }
+
+        fn connection(&self, slow: bool) {
+            // Fine always counts: the notice of an ended session goes.
+            if !slow || is_current(self.generation) {
+                crate::notice::set_slow(&self.app, slow);
+            }
         }
     }
 }

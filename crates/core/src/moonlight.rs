@@ -85,6 +85,38 @@ pub fn stream_env() -> [(&'static str, &'static str); 1] {
     [("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1")]
 }
 
+/// Moonlight's own connection warning, big red text over the stream ("Slow connection to PC /
+/// Reduce your bitrate"), goes off: the app shows a calm notice of its own instead, from the
+/// viewer's log ([`connection_slow`]). A setting of Moonlight's with no command-line option
+/// (`connwarnings` in its registry key, a string as Qt keeps it), read as it starts.
+#[cfg(windows)]
+pub fn quiet_connection_warnings() {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let value: Vec<u16> = "false".encode_utf16().chain(std::iter::once(0)).collect();
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Moonlight Game Streaming Project\Moonlight"),
+            w!("connwarnings"),
+            REG_SZ.0,
+            Some(value.as_ptr() as *const _),
+            (value.len() * 2) as u32,
+        )
+    };
+    if status.is_err() {
+        crate::trace::line(|| format!("moonlight connection warnings not turned off: {status:?}"));
+    }
+}
+
+/// Whether a line of Moonlight's log says the connection is slow (`Some(true)`) or fine again
+/// (`Some(false)`): `00:01:02 - SDL Info (0): Connection status update: 1`, as Moonlight 6.2 logs
+/// moonlight-common-c's status (0 okay, 1 poor), whether or not its own warning is on.
+pub fn connection_slow(line: &str) -> Option<bool> {
+    let (_, status) = line.split_once("Connection status update: ")?;
+    status.trim().parse::<i32>().ok().map(|s| s != 0)
+}
+
 pub fn pair_args(host: &str, pin: &str) -> Vec<String> {
     ["pair", host, "--pin", pin].iter().map(|a| a.to_string()).collect()
 }
@@ -230,6 +262,7 @@ impl Viewer {
     pub fn spawn(exe: &Path, host: &str, s: &StreamSettings, hidden: bool) -> std::io::Result<Viewer> {
         #[cfg(windows)]
         let viewer = {
+            quiet_connection_warnings();
             let how = hidden::Start { env: &stream_env(), hide_first: hidden, log: true };
             let (child, log) = hidden::Child::start(exe, &stream_args(host, s, prefs()), &how)?;
             Viewer { child, log }
@@ -602,6 +635,14 @@ mod tests {
     #[test]
     fn the_stream_lets_the_click_that_focuses_it_through() {
         assert!(stream_env().contains(&("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1")));
+    }
+
+    #[test]
+    fn the_logs_connection_status_says_whether_it_is_slow() {
+        assert_eq!(connection_slow("00:01:02 - SDL Info (0): Connection status update: 1\n"), Some(true));
+        assert_eq!(connection_slow("00:01:09 - SDL Info (0): Connection status update: 0\r\n"), Some(false));
+        assert_eq!(connection_slow("00:00:30 - Qt Critical: Failed to connect to 127.0.0.1"), None);
+        assert_eq!(connection_slow("Connection status update: x"), None);
     }
 
     #[test]
