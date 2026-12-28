@@ -10,9 +10,10 @@ pub const MAX_LINE: usize = 64 * 1024;
 /// mouse and keyboard channel's hellos. 2: the sharing channel says its version and claims the
 /// Mac only after the PC's proof. 3: pairing is a SPAKE2 exchange keyed by the code (the token
 /// never crosses the network in the clear). 4: files dragged onto the display window
-/// (`ToMac::Drag`), which an older Mac does not know. A side that says no version is older than 3.
+/// (`ToMac::Drag`), which an older Mac does not know. 5: copied files and images are only
+/// offered, and cross when pasted (`ClipMsg`). A side that says no version is older than 3.
 /// Versions that differ do not pair, and do not share the mouse and keyboard.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

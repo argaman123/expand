@@ -14,7 +14,7 @@
 
 <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-4A66D6?style=for-the-badge" alt="Download"></a>
 
-<img src="docs/images/1.3.2/expand.jpg" width="760" alt="Expand on the Windows PC: two monitors and a MacBook on one desk, the Mac's extended display on monitor 2">
+<img src="docs/images/1.4.0/expand.jpg" width="760" alt="Expand on the Windows PC: two monitors and a MacBook on one desk, the Mac's extended display on monitor 2">
 
 </div>
 

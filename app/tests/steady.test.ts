@@ -2,7 +2,7 @@
 // Run with `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GRACE_MS, steadyConnection } from "../src/pc/steady.ts";
+import { GRACE_MS, lidClosed, steadyConnection } from "../src/pc/steady.ts";
 
 test("a drop from connected still shows connected, with a look again when the grace ends", () => {
   assert.deepEqual(steadyConnection("connected", null, "lost", 1000), { shown: "connected", heldSince: 1000, recheckIn: GRACE_MS });
@@ -38,4 +38,11 @@ test("only a drop from connected is held: trying from the start, or an end for g
   // Disconnected by hand during the grace: at once.
   const held = steadyConnection("connected", null, "lost", 0);
   assert.equal(steadyConnection(held.shown, held.heldSince, "off", 500).shown, "off");
+});
+
+test("the lid is closed until the Mac is connected", () => {
+  const closed = (connection: string, state = "disconnected") => lidClosed({ connection, state } as never);
+  for (const c of ["off", "unknown", "connecting", "lost"]) assert.equal(closed(c), true, c);
+  assert.equal(closed("connected"), false);
+  assert.equal(closed("off", "connected"), false, "its display is running here");
 });

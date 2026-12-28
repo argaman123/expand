@@ -7,6 +7,7 @@ import { Desktop16Regular } from "@fluentui/react-icons";
 import { dragView, edgeFor, layoutDesk, nearestSlot, overlayMonitor, placementSlotId, slotFor, type DeskLayout, type DeskShape, type Rect, type Slot } from "./geometry";
 import { ErrorLine, failureText, type Failure } from "./ErrorLine";
 import { Wall } from "./Wall";
+import { lidClosed } from "./steady";
 
 /** Placed by transform only: a move can glide without laying the page out again. */
 const at = (x: number, y: number): CSSProperties => ({ transform: `translate(${x}px, ${y}px)` });
@@ -28,6 +29,19 @@ function readKnobs(el: Element): Partial<DeskShape> {
   return shape;
 }
 
+/** The Mac's picture, on its own screen and on the monitor it is shown on; what is on it, and where,
+ *  goes by the stage's mode (pc.css .ex-win-b). */
+function MacPicture() {
+  return (
+    <>
+      <Wall light />
+      <div className="ex-win-w" />
+      <div className="ex-win-b" />
+      <div className="ex-menubar" />
+    </>
+  );
+}
+
 export function Desk({ status }: { status: Status }) {
   const monitors = useMonitors();
   const ref = useRef<HTMLDivElement>(null);
@@ -43,8 +57,8 @@ export function Desk({ status }: { status: Status }) {
   const [pending, setPending] = useState<string | null>(null); // the place just dropped on, until the status confirms it
   const [error, setError] = useState<Failure | null>(null);
   const heatEl = useRef<HTMLDivElement>(null);
-  // Mirror (round 6): the Mac's screen on a monitor and nothing crossing an edge; the MacBook
-  // closes its lid (the owner: "an animation for closing the lid… would look cool").
+  // Mirror (round 6): the Mac's screen on a monitor and nothing crossing an edge. The MacBook stays
+  // open with the same windows on its screen: a closed lid only means not connected (the owner).
   const mirror = !!status.mirror && (status.state === "connected" || status.state === "connecting");
   // How near the window is to the edge the cursor crosses to the Mac (useHeat sets --ex-heat).
   useHeat([heatEl], monitors, status.placement, status.connection === "connected" && !mirror);
@@ -179,7 +193,7 @@ export function Desk({ status }: { status: Status }) {
     {/* Outside the stage, whose clip would cut it to a box: the light reaches across the window.
         The light in through the window's own side covers the window. */}
     <div ref={heatEl} className={`ex-heat ${light} ${heatSide}`} aria-hidden><div className="ex-heat-light" /></div>
-    <div className={`ex-stage${size.resizing ? " ex-still" : ""}`} ref={ref}>
+    <div className={`ex-stage mac-${heatSide}${shown == null ? "" : mirror ? " mirrored" : " extended"}${size.resizing ? " ex-still" : ""}`} ref={ref}>
       <div className="ex-world" ref={world} style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` }}>
       {layout.monitors.length > 0 && (
         <div className="ex-floor" style={{ transform: `translate(${layout.floor.x}px, ${layout.deskY}px) scaleX(${floorW / FLOOR_PX})` }} />
@@ -197,9 +211,7 @@ export function Desk({ status }: { status: Status }) {
                 <Wall style={{ left: span.x - m.x, top: span.y - m.y, width: span.w, height: span.h }} />
               </div>
               <div className={`ex-macscreen${shown === m.number ? " on" : ""}${windowed ? " windowed" : ""}`}>
-                <Wall light />
-                <div className="w1" />
-                <div className="w2" />
+                <MacPicture />
               </div>
               {/* Inside the screen, so the layer is cut to it exactly. */}
               {canShow && shown !== m.number && (
@@ -216,8 +228,8 @@ export function Desk({ status }: { status: Status }) {
       {pos && (
         <div
           ref={macEl}
-          className={`ex-mac${drag ? " dragging" : ""}${mirror ? " closed" : ""}`}
-          style={{ ...at(pos.x, pos.y), width: layout.mac.w, height: layout.mac.h }}
+          className={`ex-mac${drag ? " dragging" : ""}${lidClosed(status) ? " closed" : ""}${mirror ? " fixed" : ""}`}
+          style={{ ...at(pos.x, pos.y), width: layout.mac.w, height: layout.mac.h, "--mw": `${layout.mac.w}px`, "--mh": `${layout.mac.h}px` } as CSSProperties}
           onPointerDown={down}
           onPointerMove={move}
           onPointerUp={up}
@@ -225,11 +237,15 @@ export function Desk({ status }: { status: Status }) {
           onLostPointerCapture={up}
         >
           <div className="ex-mac-body">
-            <div className="ex-lid"><div className="ex-lid-scr"><Wall light /><i /></div></div>
-            {/* The base: its top face, then its front edge with the thumb notch; closed, the lid's
-                back lies flush on it (.ex-shut). */}
-            <div className="ex-deck" />
-            <div className="ex-lip"><i /><span className="ex-shut" /></div>
+            <div className="ex-rig">
+              <div className="ex-lip"><i /></div>
+              <div className="ex-deck" />
+              <div className="ex-lid">
+                <div className="ex-lid-back" />
+                <div className="ex-lid-face"><div className="ex-lid-scr"><MacPicture /><i /></div></div>
+                <div className="ex-lid-edge" />
+              </div>
+            </div>
           </div>
         </div>
       )}

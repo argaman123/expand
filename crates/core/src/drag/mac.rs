@@ -4,7 +4,7 @@
 
 use super::machine::{Act, MacDrop};
 use super::{on_display, unique_in, DragMsg, MacEvent};
-use crate::clipboard::{ClipMsg, Content, Unpacker};
+use crate::clipboard::Unpacker;
 use crate::share::geometry::Area;
 use core_graphics::display::{CGDisplay, CGPoint, CGRect};
 use core_graphics::event::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, EventField};
@@ -60,14 +60,14 @@ fn handle(
             acts.extend(first);
             let mut unpacker = Unpacker::new(folder.to_path_buf());
             // Empty files are whole from the start.
-            if let Some(Content::Files(paths)) = unpacker.feed(ClipMsg::FilesStart { id, names, sizes }) {
+            if let Some(paths) = unpacker.start(id, &names, sizes) {
                 acts.extend(drag.files_ready(paths));
             }
             drags.insert(id, (drag, unpacker));
         }
         MacEvent::Pc(DragMsg::Piece { id, file, data }) => {
             if let Some((drag, unpacker)) = drags.get_mut(&id) {
-                if let Some(Content::Files(paths)) = unpacker.feed(ClipMsg::FilePiece { id, file, data }) {
+                if let Some(paths) = unpacker.piece(id, file, &data) {
                     acts.extend(drag.files_ready(paths));
                 }
             }

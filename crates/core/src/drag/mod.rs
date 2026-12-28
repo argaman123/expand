@@ -255,7 +255,7 @@ fn take_inbox() -> Option<tokio::sync::mpsc::UnboundedReceiver<MacEvent>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clipboard::{ClipMsg, Content, Unpacker};
+    use crate::clipboard::Unpacker;
 
     #[test]
     fn files_are_taken_with_their_sizes() {
@@ -305,8 +305,8 @@ mod tests {
         assert!(feed.next_piece().is_none(), "and nothing after");
 
         let mut unpacker = Unpacker::new(to.path().to_path_buf());
-        let names = paths.iter().map(|p| name_of(p)).collect();
-        let mut done = unpacker.feed(ClipMsg::FilesStart { id: 9, names, sizes });
+        let names: Vec<String> = paths.iter().map(|p| name_of(p)).collect();
+        let mut done = unpacker.start(9, &names, sizes);
         for piece in sent {
             // Every piece survives the wire inside the share channel's message.
             let wire = serde_json::to_string(&crate::share::wire::ToMac::Drag(piece)).unwrap();
@@ -314,9 +314,9 @@ mod tests {
                 panic!("not a piece")
             };
             assert!(crate::clipboard::unb64(&data).unwrap().len() <= CHUNK);
-            done = unpacker.feed(ClipMsg::FilePiece { id, file, data });
+            done = unpacker.piece(id, file, &data);
         }
-        let Some(Content::Files(landed)) = done else { panic!("the files never completed") };
+        let Some(landed) = done else { panic!("the files never completed") };
         assert_eq!(std::fs::read(&landed[0]).unwrap(), big);
         assert_eq!(std::fs::read(&landed[1]).unwrap(), b"");
         assert_eq!(std::fs::read_to_string(&landed[2]).unwrap(), "hi");

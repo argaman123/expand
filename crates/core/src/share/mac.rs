@@ -427,13 +427,8 @@ async fn serve_on(
     // PC keeps the same pace, so neither gives up on the other early.
     let mut pace = slot.borrow().pace();
     let mut check = tokio::time::interval(pace.heartbeat);
-    let mut clipboard = crate::clipboard::Local::open();
-    let mut unpacker = crate::clipboard::Unpacker::new(crate::clipboard::landing_folder());
-    let mut watch = crate::clipboard::ChangeWatch::default();
-    let mut seen_count = None;
-    let mut clip_id = 0u64;
+    let mut clipboard = crate::clipboard::Link::open("the PC");
     let mut clip_tick = tokio::time::interval(Duration::from_millis(400));
-    let mut outbox: std::collections::VecDeque<ToPc> = std::collections::VecDeque::new();
     // Asking the PC back after a full wake, while that goes on.
     let mut asking: Option<tokio::task::JoinHandle<()>> = None;
     // A sleep the PC has been let go for: the Mac is told once everything is released.
@@ -455,7 +450,8 @@ async fn serve_on(
             Ok(()) = pcs.changed() => Event::Pcs,
             _ = check.tick() => Event::Check,
             _ = clip_tick.tick(), if clipboard_on => Event::ClipboardCheck,
-            _ = std::future::ready(()), if !outbox.is_empty() && current.is_some() => Event::SendPiece,
+            _ = crate::clipboard::wake(&mut clipboard) => continue,
+            _ = std::future::ready(()), if current.is_some() && clipboard.as_ref().is_some_and(|c| c.has_message()) => Event::SendPiece,
         };
         let gone = match event {
             // Through the door just before the Mac began to sleep: told so, and let go.
@@ -479,7 +475,9 @@ async fn serve_on(
                 // Whatever the old connection was doing is over.
                 release(&mut follower, &mut input).await;
                 follower = Follower::default();
-                outbox.clear();
+                if let Some(clipboard) = clipboard.as_mut() {
+                    clipboard.peer_gone();
+                }
                 current = Some(connection);
                 last_heard = tokio::time::Instant::now();
                 status.send_replace(slot.borrow().status());
@@ -541,7 +539,11 @@ async fn serve_on(
                             // Mouse off stops everything on the connection.
                             release(&mut follower, &mut input).await;
                             follower = Follower::default();
-                            outbox.clear();
+                        }
+                        if went_off || !clip {
+                            if let Some(clipboard) = clipboard.as_mut() {
+                                clipboard.peer_gone();
+                            }
                         }
                         if slot.borrow().wants_input() && input.is_none() {
                             input_tried = Some(tokio::time::Instant::now());
@@ -564,10 +566,8 @@ async fn serve_on(
                     }
                     ToMac::Clip(piece) => {
                         if slot.borrow().clipboard_allowed() {
-                            if let (Some(local), Some(content)) = (clipboard.as_mut(), unpacker.feed(piece)) {
-                                if local.write(&content) {
-                                    watch.applied(&content);
-                                }
+                            if let Some(clipboard) = clipboard.as_mut() {
+                                clipboard.receive(piece);
                             }
                         }
                         None
@@ -628,24 +628,14 @@ async fn serve_on(
                 silent
             }
             Event::ClipboardCheck => {
-                if let Some(local) = clipboard.as_mut() {
-                    let count = local.change_count();
-                    if seen_count != Some(count) {
-                        seen_count = Some(count);
-                        let now = local.read();
-                        if watch.local_change(now.as_ref()) {
-                            clip_id += 1;
-                            if let Some(messages) = now.as_ref().and_then(|c| crate::clipboard::pack(c, clip_id)) {
-                                outbox.extend(messages.into_iter().map(ToPc::Clip));
-                            }
-                        }
-                    }
+                if let Some(clipboard) = clipboard.as_mut() {
+                    clipboard.check();
                 }
                 false
             }
-            Event::SendPiece => match (outbox.pop_front(), current.as_mut()) {
+            Event::SendPiece => match (clipboard.as_mut().and_then(|c| c.next_message()), current.as_mut()) {
                 (Some(piece), Some((_, to_pc))) => {
-                    !matches!(tokio::time::timeout(Duration::from_secs(1), to_pc.send(&piece)).await, Ok(Ok(())))
+                    !matches!(tokio::time::timeout(Duration::from_secs(1), to_pc.send(&ToPc::Clip(piece))).await, Ok(Ok(())))
                 }
                 _ => false,
             },
@@ -654,7 +644,9 @@ async fn serve_on(
             current = None;
             crate::drag::deliver(crate::drag::MacEvent::PcGone);
             slot.borrow_mut().left();
-            outbox.clear();
+            if let Some(clipboard) = clipboard.as_mut() {
+                clipboard.peer_gone();
+            }
             release(&mut follower, &mut input).await;
             follower = Follower::default();
             // Back to waiting for a PC.

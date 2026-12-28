@@ -59,3 +59,7 @@
   :is(.ex-provider, .ex-display, .ex-barpage) .fui-Switch__input:enabled:checked:active ~ .fui-Switch__indicator {
     forced-color-adjust: none; background: Highlight !important; border-color: Highlight !important; color: HighlightText !important; }
 }
+
+/* An app, not a page: nothing in it can be selected (the owner), but what is typed into a field. */
+:root { user-select: none; -webkit-user-select: none; }
+input, textarea { user-select: text; -webkit-user-select: text; }

@@ -280,10 +280,6 @@ async fn open_capture(side: Side) -> Result<InputCapture, String> {
     Ok(c)
 }
 
-fn new_unpacker(clipboard_on: bool) -> crate::clipboard::Unpacker {
-    crate::clipboard::Unpacker::new(if clipboard_on { crate::clipboard::landing_folder() } else { std::env::temp_dir() })
-}
-
 async fn session(
     settings: &PcSettings,
     live: &mut watch::Receiver<Live>,
@@ -343,19 +339,13 @@ async fn session(
         None
     };
     // Clipboard: only when switched on.
-    let mut clipboard = if clipboard_on { crate::clipboard::Local::open() } else { None };
-    let mut unpacker = new_unpacker(clipboard.is_some());
+    let mut clipboard = if clipboard_on { crate::clipboard::Link::open("the Mac") } else { None };
     let mut live_open = true;
-    let mut watch = crate::clipboard::ChangeWatch::default();
-    let mut seen_count = None;
-    let mut clip_id = 0u64;
     let mut clip_tick = tokio::time::interval(CLIPBOARD_CHECK);
     // Typing in the display window: Windows switches the viewer's language itself (Alt+Shift),
     // and the Mac follows it (`viewer_layout`, the last one seen).
     let mut viewer_tick = tokio::time::interval(VIEWER_LANGUAGE_CHECK);
     let mut viewer_layout = None;
-    // Large clipboard contents go out a piece at a time, between mouse and keyboard events.
-    let mut outbox: std::collections::VecDeque<ToMac> = std::collections::VecDeque::new();
     let mut shortcuts = crate::language::Shortcuts::default();
     // Ctrl as Command on the Mac, Windows as Control (when switched on).
     let mut cmd_keys = CmdKeys::new(now.ctrl_as_cmd);
@@ -400,7 +390,9 @@ async fn session(
             Ok(()) = drags.changed() => Next::Drag,
             _ = clip_tick.tick(), if clipboard.is_some() => Next::ClipboardCheck,
             _ = viewer_tick.tick(), if language_on => Next::ViewerLanguage,
-            _ = std::future::ready(()), if !outbox.is_empty() => Next::SendPiece,
+            _ = crate::clipboard::wake(&mut clipboard) => continue,
+            // Copied files go out a piece at a time, between mouse and keyboard events.
+            _ = std::future::ready(()), if clipboard.as_ref().is_some_and(|c| c.has_message()) => Next::SendPiece,
             _ = std::future::ready(()), if !drag_feeds.is_empty() => Next::DragPiece,
             changed = live.changed(), if live_open => Next::Changed(changed.is_ok()),
         };
@@ -517,10 +509,8 @@ async fn session(
                 }
             }
             Next::FromMac(Some(Ok(ToPc::Clip(message)))) => {
-                if let (Some(local), Some(content)) = (clipboard.as_mut(), unpacker.feed(message)) {
-                    if local.write(&content) {
-                        watch.applied(&content);
-                    }
+                if let Some(clipboard) = clipboard.as_mut() {
+                    clipboard.receive(message);
                 }
             }
             Next::FromMac(_) => break SessionEnd::Network(LOST.to_string()),
@@ -554,23 +544,13 @@ async fn session(
                 }
             }
             Next::ClipboardCheck => {
-                let Some(local) = clipboard.as_mut() else { continue };
-                let count = local.change_count();
-                if seen_count == Some(count) {
-                    continue;
-                }
-                seen_count = Some(count);
-                let now = local.read();
-                if watch.local_change(now.as_ref()) {
-                    clip_id += 1;
-                    if let Some(messages) = now.as_ref().and_then(|c| crate::clipboard::pack(c, clip_id)) {
-                        outbox.extend(messages.into_iter().map(ToMac::Clip));
-                    }
+                if let Some(clipboard) = clipboard.as_mut() {
+                    clipboard.check();
                 }
             }
             Next::SendPiece => {
-                if let Some(message) = outbox.pop_front() {
-                    if !send_within(&mut to_mac, &message).await {
+                if let Some(message) = clipboard.as_mut().and_then(|c| c.next_message()) {
+                    if !send_within(&mut to_mac, &ToMac::Clip(message)).await {
                         break SessionEnd::Network(LOST.to_string());
                     }
                 }
@@ -630,13 +610,10 @@ async fn session(
                     }
                 }
                 if clip && clipboard.is_none() {
-                    clipboard = crate::clipboard::Local::open();
-                    unpacker = new_unpacker(clipboard.is_some());
-                    seen_count = None;
+                    clipboard = crate::clipboard::Link::open("the Mac");
                 }
                 if !clip {
                     clipboard = None;
-                    outbox.clear();
                 }
                 language_on = language;
                 cmd_keys.set(now.ctrl_as_cmd);

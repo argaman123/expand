@@ -145,13 +145,11 @@ html[data-still] .ex-bloom { animation-play-state: paused; }
 /* The Mac's screen, on the MacBook's lid and on its display: light, washed with the brand's
    colours as a wallpaper would be (brand.css --ex-macwall). */
 /* The Mac's display on the monitor it opens on: the whole screen, or a window on it. */
-.ex-macscreen { position: absolute; inset: 0; opacity: 0; transform: scale(.96); border-radius: 2px; background: var(--ex-macwall);
+.ex-macscreen { position: absolute; inset: 0; overflow: hidden; opacity: 0; transform: scale(.96); border-radius: 2px; background: var(--ex-macwall);
   transition: opacity .3s, transform .45s var(--ex-ease); }
 .ex-macscreen.on { opacity: 1; transform: none; }
 .ex-macscreen.windowed { transform: scale(.74); }
 .ex-macscreen.on.windowed { transform: scale(.8); box-shadow: 0 4px 14px rgba(0, 0, 0, .45); }
-.ex-macscreen .w1 { position: absolute; left: 14%; top: 16%; width: 44%; height: 54%; border-radius: 8px; background: #fafafa; box-shadow: 0 3px 12px rgba(0, 0, 0, .16); }
-.ex-macscreen .w2 { position: absolute; left: 42%; top: 32%; width: 44%; height: 52%; border-radius: 8px; background: #2a2b2f; box-shadow: 0 5px 16px rgba(0, 0, 0, .26); }
 /* A monitor the Mac's display can be shown on (round 4, the owner: the whole screen, not a
    floating button): on hover (or keyboard focus) its whole screen dims under a see-through layer
    with Show here in the middle, and the layer is the button. It stays that dark layer under the
@@ -227,50 +225,72 @@ html[data-still] .ex-bloom { animation-play-state: paused; }
 .ex-stage:not(.ex-still) :is(.ex-world, .ex-floor, .ex-neck, .ex-foot, .ex-bezel, .ex-mac:not(.dragging)) { transition: transform .4s var(--ex-ease); }
 .ex-stage:not(.ex-still) .ex-slot { transition: opacity .2s, transform .4s var(--ex-ease); }
 
-/* The MacBook, from the front and a little above (the owner's pick, round 3): a 16:10 screen in
-   black glass with a small notch, on a thin dark base a little wider than the lid, one clean shape
-   in the graphite of the monitors' stands. */
-.ex-mac { z-index: 3; user-select: none; cursor: grab; touch-action: none; }
+/* What is on the Mac's screens (the owner's pick, 2026-12-28: Extended and Mirror must tell apart at
+   a glance, and nothing on them keeps moving). The Mac has two windows. Extended: the blue one goes
+   to the monitor, out through the Mac's side toward it and in through the monitor's side toward the
+   Mac. Mirror: both screens show both windows and the menu bar (no Dock: the owner). */
+.ex-win-b, .ex-win-w { position: absolute; border-radius: 4.5% / 7%; overflow: hidden; box-shadow: 0 4px 14px rgb(20 20 60 / .25);
+  transition: left .6s cubic-bezier(.2, .8, .2, 1), top .6s cubic-bezier(.2, .8, .2, 1), width .6s cubic-bezier(.2, .8, .2, 1), height .6s cubic-bezier(.2, .8, .2, 1), opacity .3s; }
+.ex-win-b { left: 12%; top: 16%; width: 52%; height: 52%; color: #fff; background: linear-gradient(#5b77e8 16%, #4a63cf 16%); }
+.ex-win-w { left: 42%; top: 34%; width: 46%; height: 48%; color: #17181c; background: linear-gradient(#ececf1 16%, #fafafa 16%); }
+:is(.ex-win-b, .ex-win-w)::before, :is(.ex-win-b, .ex-win-w)::after { content: ""; position: absolute; left: 8%; height: 8%; border-radius: 9px; background: currentColor; }
+:is(.ex-win-b, .ex-win-w)::before { top: 32%; width: 52%; opacity: .22; }
+:is(.ex-win-b, .ex-win-w)::after { top: 52%; width: 76%; opacity: .14; }
+.ex-menubar { position: absolute; left: 0; right: 0; top: 0; height: 5%; background: rgb(255 255 255 / .5); opacity: 0; transition: opacity .3s; }
+.ex-stage.mirrored .ex-menubar { opacity: 1; }
+/* On the monitor, unless mirroring: the blue window alone, waiting outside on the Mac's side. */
+.ex-stage:not(.mirrored) .ex-macscreen .ex-win-w { opacity: 0; }
+.ex-stage:not(.mirrored) .ex-macscreen .ex-win-b { left: 104%; top: 50%; width: 30%; height: 34%; }
+.ex-stage.mac-left:not(.mirrored) .ex-macscreen .ex-win-b { left: -34%; }
+.ex-stage.mac-bottom:not(.mirrored) .ex-macscreen .ex-win-b { left: 35%; top: 104%; }
+.ex-stage:not(.mirrored) .ex-macscreen.on .ex-win-b { left: 24%; top: 20%; width: 52%; height: 58%; }
+.ex-stage.mac-bottom:not(.mirrored) .ex-macscreen.on .ex-win-b { left: 24%; top: 9%; width: 52%; height: 50%; } /* clear of the Mac in front of it */
+/* The copy appears whole, it does not come over. */
+.ex-stage.mirrored .ex-macscreen :is(.ex-win-b, .ex-win-w) { transition: none; }
+/* On the Mac, once the blue one is on the monitor. */
+.ex-stage.extended .ex-lid-scr .ex-win-b { left: -60%; top: 20%; }
+.ex-stage.extended.mac-left .ex-lid-scr .ex-win-b { left: 108%; }
+.ex-stage.extended.mac-bottom .ex-lid-scr .ex-win-b { left: 24%; top: -60%; }
+.ex-stage.extended .ex-lid-scr .ex-win-w { left: 27%; top: 24%; }
+
+/* The MacBook (2026-12-28, the owner: the lid that only got flatter was "not good at all"): a real
+   base and a real lid on the hinge at its back, in 3D, seen from the front and a little above, so
+   closing it folds toward you and shows its back. Everything is a share of the drawing's height
+   (--mh) or width (--mw), both set in Desk.tsx; the front of the base's bottom edge stays on the
+   floor. Seen from 7.42 widths away and 5.3 degrees above, the base and the open lid together are
+   as high as the drawing. */
+.ex-mac { z-index: 3; cursor: grab; touch-action: none;
+  --d: calc(var(--mh) * .953); --b: calc(var(--mh) * .038); --t: calc(var(--mh) * .029); }
 .ex-mac.dragging { cursor: grabbing; }
-.ex-mac-body { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; transition: transform .15s; }
+.ex-mac.fixed { cursor: default; } /* mirroring: where it sits means nothing */
+.ex-mac-body { position: relative; width: 100%; height: 100%; perspective: calc(var(--mw) * 7.42); perspective-origin: 50% 100%; transition: transform .15s; }
 .ex-mac.dragging .ex-mac-body { transform: scale(1.04); }
-/* Its screen's light on the wall too, in its pastel (none once the lid is shut). */
-.ex-lid { width: 94%; flex: 0 0 93%; box-sizing: border-box; padding: 1.7% 1.7% 1.3%; border-radius: 5px 5px 0 0; background: #0e0e10;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), 0 -2px 36px -2px rgb(176 186 255 / .08); }
-.ex-lid-scr { position: relative; height: 100%; border-radius: 1px; overflow: hidden; background: var(--ex-macwall); box-shadow: inset 0 3px 0 rgba(255, 255, 255, .55); }
-.ex-lid-scr > i { position: absolute; left: 50%; top: 0; width: 9%; height: 4.5%; transform: translateX(-50%); border-radius: 0 0 2px 2px; background: #0e0e10; }
-/* Mirror (round 6; round 8, the owner: the closed state looked awful): the lid comes down onto
-   the base as the front of a closing MacBook looks, its screen going dark on the way and its foot
-   settling onto the base's top face as it folds toward the hinge; then it is one thin slab, the
-   closed lid flush on the base, the thumb notch at the seam. About half a second; it opens again
-   when the Mirror ends. */
-.ex-lid { transform-origin: 50% 100%; transition: transform .46s cubic-bezier(.5, 0, .3, 1), box-shadow .3s; }
-/* Down by the top face's height (3 of the lid's 93) and as thin as the slab (5 of 93): flush under
-   the slab, which takes its place as it lands. Its light goes as its screen does. */
-.ex-mac.closed .ex-lid { transform: translateY(3.226%) scaleY(.054); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), 0 -2px 36px -2px rgb(176 186 255 / 0); }
-.ex-lid-scr::after { content: ""; position: absolute; inset: 0; z-index: 1; background: #050507; opacity: 0; transition: opacity .3s .12s; }
-.ex-mac.closed .ex-lid-scr::after { opacity: 1; transition: opacity .38s ease-in; }
+.ex-rig, .ex-lid { transform-style: preserve-3d; }
+.ex-rig { position: absolute; left: 0; bottom: 0; width: 100%; height: 0; transform: rotateX(-5.3deg); }
+.ex-rig > *, .ex-lid > * { position: absolute; left: 0; bottom: 0; width: 100%; box-sizing: border-box; }
+/* The base: its front edge with the thumb notch, and its top face going back to the hinge. */
+.ex-lip { height: var(--b); border-radius: 0 0 3px 3px; background: linear-gradient(#2b2c31, #1b1c1f); }
+.ex-lip i { position: absolute; left: 43%; top: 0; width: 14%; height: 40%; border-radius: 0 0 40% 40% / 0 0 100% 100%; background: rgb(0 0 0 / .45); }
+.ex-rig > .ex-deck { bottom: var(--b); height: var(--d); transform-origin: 50% 100%; transform: rotateX(90deg); background: linear-gradient(#17171a, #2a2b2f); }
+/* The lid: open, leaning back a little; closed (.closed: not connected), flat on the base. */
+.ex-rig > .ex-lid { bottom: var(--b); height: var(--d); transform-origin: 50% 100%;
+  transform: translateZ(calc(-1 * var(--d))) rotateX(6deg); transition: transform .85s cubic-bezier(.3, .1, .2, 1); }
+.ex-mac.closed .ex-lid { transform: translateZ(calc(-1 * var(--d))) rotateX(-90deg); transition: transform .7s cubic-bezier(.5, 0, .28, 1); }
+/* Its size follows the window at once while that is resized. */
+.ex-stage.ex-still .ex-rig > .ex-lid { transition: none; }
+.ex-lid-face, .ex-lid-back { height: 100%; border-radius: 5px 5px 0 0; backface-visibility: hidden; }
+/* Its screen, in black glass with a small notch; its light on the wall too, in its pastel. */
+.ex-lid-face { padding: 1.6%; background: #0e0e10; transition: box-shadow .4s; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .13), 0 -2px 36px -2px rgb(176 186 255 / .08); }
+.ex-mac.closed .ex-lid-face { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .13), 0 -2px 36px -2px rgb(176 186 255 / 0); }
+.ex-lid-scr { position: relative; height: 100%; border-radius: 2px; overflow: hidden; background: var(--ex-macwall-base); }
+.ex-lid-scr > i { position: absolute; left: 45%; top: 0; width: 10%; height: 5%; border-radius: 0 0 2px 2px; background: #0e0e10; }
+/* It goes dark on the way down, and lights up once the lid is well on its way up. */
+.ex-lid-scr::after { content: ""; position: absolute; inset: 0; background: #050507; opacity: 0; transition: opacity .4s .3s ease-out; }
+.ex-mac.closed .ex-lid-scr::after { opacity: 1; transition: opacity .32s ease-in; }
 /* Once shut, the screen's picture rests (opening, it is back at once). */
-.ex-mac.closed .ex-lid-scr .ex-wall-pic { visibility: hidden; transition: visibility 0s .46s; }
-.ex-mac.closed { cursor: default; }
-/* The closed MacBook: the lid's back, as wide as the base and as dark, flush on it, its top edge
-   catching a little light. Shown as the lid lands; gone at once when it opens. */
-.ex-shut { position: absolute; left: 0; right: 0; bottom: 100%; height: 125%; border-radius: 3px 3px 0 0; opacity: 0;
-  background: linear-gradient(#27272a, #1c1c1f 45%, #18181a); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09); }
-.ex-mac.closed .ex-shut { opacity: 1; transition: opacity .08s .4s; }
-/* The base (round 4, the owner's pick A: flat), seen from a little above as the lid is (round 8,
-   the owner: the notch sat at the top, under the lid, so the base read as a keyboard growing
-   toward you with its cutout at the wrong end), and as dark as the monitors' stands (round 8, the
-   owner): its top face, widening from the lid's width to the base's as it comes toward you, a
-   faint light on its back edge; then its front edge, darker, with its own faint light where the
-   two faces meet and the thumb notch there: a shallow, wide indent, not a bowl (round 8, the
-   owner: the round one looked weird). */
-.ex-deck { width: 100%; flex: 0 0 3%; min-height: 2px; background: linear-gradient(#222225, #1d1d20);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); clip-path: polygon(3% 0, 97% 0, 100% 100%, 0 100%); }
-.ex-lip { position: relative; width: 100%; flex: 0 0 4%; min-height: 3px; border-radius: 0 0 3px 3px; background: linear-gradient(#1a1a1c, #121213);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
-.ex-lip i { position: absolute; left: 50%; top: 0; width: 14%; height: 40%; transform: translateX(-50%); border-radius: 0 0 40% 40% / 0 0 100% 100%;
-  background: linear-gradient(rgb(0 0 0 / .5), rgb(0 0 0 / .3)); }
+.ex-mac.closed .ex-lid-scr .ex-wall-pic { visibility: hidden; transition: visibility 0s .7s; }
+.ex-lid-back { transform: translateZ(calc(-1 * var(--t))) rotateY(180deg); background: linear-gradient(#484a52, #303238); }
+.ex-lid > .ex-lid-edge { bottom: 100%; height: var(--t); transform-origin: 50% 100%; transform: rotateX(90deg); background: #5a5c66; }
 .ex-desk-err { right: 16px; bottom: 8px; z-index: 4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--colorPaletteRedForeground1); font-size: 12px; line-height: 16px; }
 
 /* Tiles and hover panels */
@@ -349,7 +369,7 @@ html[data-still] .ex-bloom { animation-play-state: paused; }
   .ex-provider *, .ex-provider *::before, .ex-provider *::after { transition: none !important; }
   .ex-loading { animation: none; }
   .ex-bloom { animation: none; }
-  .ex-lid, .ex-lid-scr::after, .ex-mac.closed .ex-lid-scr::after, .ex-shut, .ex-mac.closed .ex-shut { transition: none; }
+  .ex-rig > .ex-lid, .ex-mac.closed .ex-lid, .ex-lid-face, .ex-lid-scr::after, .ex-mac.closed .ex-lid-scr::after, :is(.ex-win-b, .ex-win-w) { transition: none; }
 }
 
 /* High contrast: the gradient and the Mac's light give way to the system's colours. */

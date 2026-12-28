@@ -17,6 +17,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::core::{PCWSTR, w};
 
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetMessageW,
     HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
@@ -360,8 +361,16 @@ unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
         return CallNextHookEx(None, ncode, wparam, lparam);
     };
 
+    // Expand: a key that went down before the pointer crossed (Ctrl+C here, then straight to the
+    // other computer) is let go of here too: swallowed, its release left Windows holding Ctrl
+    // until the next press.
+    let ends_here = is_release_held_here(wparam, lparam);
+
     /* convert to key event */
     let Some(key_event) = to_key_event(wparam, lparam) else {
+        if ends_here {
+            return CallNextHookEx(None, ncode, wparam, lparam);
+        }
         return LRESULT(1);
     };
 
@@ -369,8 +378,23 @@ unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
         log::warn!("e: {e}");
     }
 
+    if ends_here {
+        return CallNextHookEx(None, ncode, wparam, lparam);
+    }
+
     /* don't pass event to applications */
     LRESULT(1)
+}
+
+/// Expand: whether this is the release of a key Windows itself holds down. Windows notes a key's
+/// new state only after the hook, and never notes a press the hook swallowed, so a key pressed
+/// while the other computer has the keyboard reads as up here.
+fn is_release_held_here(wparam: WPARAM, lparam: LPARAM) -> bool {
+    if wparam.0 != WM_KEYUP as usize && wparam.0 != WM_SYSKEYUP as usize {
+        return false;
+    }
+    let key: KBDLLHOOKSTRUCT = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
+    unsafe { GetAsyncKeyState(key.vkCode as i32) < 0 }
 }
 
 unsafe extern "system" fn window_proc(

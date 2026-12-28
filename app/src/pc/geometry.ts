@@ -13,10 +13,10 @@ const MAX_K = 22;
  *  (the base, wider than the lid), and its height to width (a 16:10 lid on a simple base). */
 const MAC_W_IN = 10.4;
 const MAC_ASPECT = 0.64;
-/** The lid's screen as a share of the drawing's width (pc.css: the lid is 94% wide, its screen
- *  inset 1.7% of the drawing's width on each side): about 9.4 inches, two fifths of a 27-inch
+/** The lid's screen as a share of the drawing's width (pc.css: the open lid stands at the base's
+ *  back, so it is drawn 93% as wide, its screen inset 1.6% on each side): about 9.3 inches, two fifths of a 27-inch
  *  monitor's width. */
-export const LID_SCREEN_SHARE = 0.906;
+export const LID_SCREEN_SHARE = 0.897;
 /** The stand's height, from the floor to the screens' bottom, as a share of the tallest screen's
  *  height: the one knob for how high the monitors stand (pc.css `--ex-stand-neck` overrides it, for
  *  trying values). A MacBook under a monitor stands in front of it. */

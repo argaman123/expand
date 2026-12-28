@@ -67,6 +67,10 @@ core-foundation = "0.10"
 # event from a tap callback, which 0.24 cannot; and `CGEvent`'s raw pointer, as it uses it.
 core-graphics-25 = { package = "core-graphics", version = "0.25" }
 foreign-types = "0.5"
+# What is offered on the clipboard and fetched on paste (already in the tree through arboard).
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSObject", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "NSPasteboard", "NSPasteboardItem"] }
 input-emulation = { path = "../../third_party/lan-mouse/input-emulation", default-features = false }
 
 [dev-dependencies]
